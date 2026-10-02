@@ -107,3 +107,11 @@ void Platform::Camera_Stop(int num, void* userdata) {
 
 void Platform::Camera_CaptureFrame(int num, u32 *frame, int width, int height, bool yuv, void* userdata) {
 }
+
+/// TODO: Support the Guitar Grip (\c melonDS::GBAAddon_GuitarGrip).
+///  Needs a new Slot-2 device option in config/definitions/system.hpp,
+///  plus four buttons tracked by \c InputState;
+///  see input/solar.cpp and input/motion.cpp for how the other input-bearing Slot-2 addons do it.
+bool Platform::Addon_KeyDown(Platform::KeyType type, void* userdata) {
+    return false;
+}

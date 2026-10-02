@@ -26,24 +26,29 @@ namespace MelonDsDs::config::definitions {
         config::system::CONSOLE_MODE,
         "Console Mode",
         nullptr,
-        "Whether melonDS should emulate a Nintendo DS or a Nintendo DSi. "
+        "Whether to emulate a Nintendo DS or a Nintendo DSi.\n"
+        "\n"
+        "Auto uses DSi mode for games that need a DSi, and DS mode for everything else. "
+        "The DS and DSi settings force the corresponding console; "
+        "this is mostly useful for homebrew development.\n"
+        "\n"
         "DSi mode has some limits:\n"
         "\n"
         "- Native BIOS/firmware/NAND files must be provided, including for the regular DS.\n"
         "- Some features (such as savestates) are not available in DSi mode.\n"
-        "- Direct boot mode cannot be used for DSiWare.\n"
         "\n"
         "See the DSi-specific options in this category for more information. "
-        "If unsure, set to DS mode unless playing a DSi game. "
+        "If unsure, use Auto. "
         "Changes take effect at the next restart.",
         nullptr,
         config::system::CATEGORY,
         {
+            {MelonDsDs::config::values::AUTO, "Auto"},
             {MelonDsDs::config::values::DS, "DS"},
             {MelonDsDs::config::values::DSI, "DSi (experimental)"},
             {nullptr, nullptr},
         },
-        MelonDsDs::config::values::DS
+        MelonDsDs::config::values::AUTO
     };
 
     constexpr retro_core_option_v2_definition SysfileMode {
@@ -138,14 +143,16 @@ namespace MelonDsDs::config::definitions {
         "- Are exactly 251,658,304 bytes (240MB) or 257,425,472 bytes (245.5MB) long with valid footer data, OR;\n"
         "- Are 64 bytes shorter than these lengths and contain equivalent data at file offset 0xFF800.\n"
         "\n"
+        "Set to \"Auto\" to let the core pick a NAND image whose region matches the loaded DSiWare ROM. "
         "Changes take effect at next restart.",
         nullptr,
         config::system::CATEGORY,
         {
+            {MelonDsDs::config::values::DSI_NAND_AUTO, "Auto (match ROM region)"},
             {MelonDsDs::config::values::NOT_FOUND, "None found..."},
             {nullptr, nullptr},
         },
-        MelonDsDs::config::values::NOT_FOUND
+        MelonDsDs::config::values::DSI_NAND_AUTO
     };
 
     constexpr retro_core_option_v2_definition BootMode {
@@ -341,6 +348,10 @@ namespace MelonDsDs::config::definitions {
         "If a GBA ROM for any game in the Boktai trilogy is inserted, "
         "the corresponding Solar Sensor setting will be forced. "
         "In supported NDS games, each Boktai cart will have different effects. "
+        "The Motion Paks read your device's accelerometer "
+        "(and its gyroscope, for the homebrew pak) "
+        "if the frontend supports them; "
+        "otherwise, they act as if the console is lying flat and still. "
         "\n"
         "Changes take effect at next core start.",
         nullptr,
@@ -352,9 +363,59 @@ namespace MelonDsDs::config::definitions {
             {values::system::SOLAR_SENSOR_1, "Solar Sensor (Boktai 1)"},
             {values::system::SOLAR_SENSOR_2, "Solar Sensor (Boktai 2)"},
             {values::system::SOLAR_SENSOR_3, "Solar Sensor (Boktai 3)"},
+            {values::system::MOTION_PAK_HOMEBREW, "Motion Pak (Homebrew)"},
+            {values::system::MOTION_PAK_RETAIL, "Motion Pack (Retail)"},
             {nullptr, nullptr},
         },
         values::AUTO
+    };
+
+    constexpr retro_core_option_v2_definition RumbleIntensity {
+        config::system::RUMBLE_INTENSITY,
+        "Rumble Intensity",
+        nullptr,
+        "How hard the Rumble Pak drives your controller's motors. "
+        "The emulated Rumble Pak has no volume control of its own, "
+        "so this scales whatever the game asks for.\n"
+        "\n"
+        "Ignored unless \"Slot-2 Device\" is set to Rumble Pak.",
+        nullptr,
+        config::system::CATEGORY,
+        {
+            {"0", "Off"},
+            {"6554", "10%"},
+            {"13107", "20%"},
+            {"19661", "30%"},
+            {"26214", "40%"},
+            {"32768", "50%"},
+            {"39321", "60%"},
+            {"45875", "70%"},
+            {"52428", "80%"},
+            {"58982", "90%"},
+            {"65535", "100%"},
+            {nullptr, nullptr},
+        },
+        "65535"
+    };
+
+    constexpr retro_core_option_v2_definition RumbleType {
+        config::system::RUMBLE_TYPE,
+        "Rumble Motors",
+        nullptr,
+        "Which of your controller's motors the Rumble Pak drives. "
+        "Most controllers pair a heavy motor with a lighter one; "
+        "which feels closer to a real Rumble Pak depends on the controller.\n"
+        "\n"
+        "Ignored unless \"Slot-2 Device\" is set to Rumble Pak.",
+        nullptr,
+        config::system::CATEGORY,
+        {
+            {values::BOTH, "Both"},
+            {values::STRONG, "Strong Only"},
+            {values::WEAK, "Weak Only"},
+            {nullptr, nullptr},
+        },
+        values::BOTH
     };
 
     constexpr retro_core_option_v2_definition SolarSensorMode {
@@ -384,23 +445,6 @@ namespace MelonDsDs::config::definitions {
         values::ENABLED
     };
 
-    constexpr std::initializer_list<retro_core_option_v2_definition> SystemOptionDefinitions {
-        ConsoleMode,
-        SysfileMode,
-        FirmwarePath,
-        DsiFirmwarePath,
-        NandPath,
-        BootMode,
-        DsiSdCardSaveMode,
-        DsiSdCardReadOnly,
-        DsiSdCardSyncToHost,
-        Slot2Device,
-        HomebrewSdCard,
-        HomebrewSdCardReadOnly,
-        HomebrewSdCardSyncToHost,
-        BatteryUpdateInterval,
-        NdsPowerOkThreshold,
-    };
 }
 
 #endif //MELONDS_DS_SYSTEM_HPP

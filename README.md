@@ -24,7 +24,7 @@ Installation instructions may vary depending on your chosen libretro frontend.
 You can install melonDS DS through the built-in core downloader where supported.
 If your build of RetroArch doesn't include it (e.g. Steam)
 or if you want to use a development build,
-you can install it [RetroArch][retroarch] manually like so:
+you can install it in [RetroArch][retroarch] manually like so:
 
 1. Place `melondsds_libretro.dll` (or `.so` or `.dylib`, depending on the platform) in RetroArch's `cores` directory.
 2. Place `melondsds_libretro.info` in the same directory as the other `.info` files,
@@ -39,7 +39,7 @@ Usage instructions may vary depending on your chosen libretro frontend.
 ### Playing Nintendo DS Games
 
 1. Start RetroArch.
-2. Scan your Nintendo DS game library with the <kbd>Import Content</kbd> menu 
+2. Scan your Nintendo DS game library with the <kbd>Import Content</kbd> menu
    to build a playlist if you haven't already.
 3. Load a Nintendo DS game from the playlist.
    If you have the legacy melonDS core installed,
@@ -184,7 +184,8 @@ even when booting directly!
   and pick them from the core options.
 - **Slot-2 Accessories:**
   melonDS DS currently supports the
-  [solar sensor][solar-sensor], [Memory Expansion Pak][memory-pak], and [Rumble Pak][rumble-pak].
+  [solar sensor][solar-sensor], [Memory Expansion Pak][memory-pak], [Rumble Pak][rumble-pak],
+  and both the homebrew DS Motion Pak and the retail DS Motion Pack.
 
 # Missing Features
 
@@ -214,11 +215,6 @@ If you want to see them, ask how you can get involved!
   Standalone melonDS supports emulating the DSi's cameras.
   Support in melonDS DS is planned,
   but has not yet been integrated.
-- **OpenGL Compute Shader Renderer:**
-  melonDS introduced a new renderer that uses OpenGL compute shaders,
-  enabling the accuracy of the software renderer
-  with the upscaling of the legacy OpenGL renderer.
-  Support has not yet been integrated into melonDS DS.
 
 # Compatibility
 
@@ -248,6 +244,9 @@ assuming it's used with a frontend that also supports them:
 - iOS (arm64)
 
 Available features may vary depending on the platform and frontend.
+For example, the "OpenGL (Compute)" render mode needs OpenGL 4.3,
+so it isn't available on macOS (whose OpenGL stops at 4.1)
+or on frontends that can't provide that version.
 
 The legacy melonDS core has builds for the Nintendo Switch
 and for 32-bit versions of the above platforms,

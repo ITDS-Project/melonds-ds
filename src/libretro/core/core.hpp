@@ -74,7 +74,6 @@ namespace MelonDsDs {
         [[nodiscard]] bool IsInitialized() const noexcept { return _initialized; }
 
         [[nodiscard]] retro_system_av_info GetSystemAvInfo() const noexcept;
-        [[nodiscard]] retro_system_av_info GetSystemAvInfo(RenderMode renderer) const noexcept;
         [[gnu::hot]] void Run() noexcept;
         void Reset();
         size_t SerializeSize() const noexcept;
@@ -107,16 +106,39 @@ namespace MelonDsDs {
         const melonDS::NDS* GetConsole() const noexcept { return Console.get(); }
         [[nodiscard]] const InputState& GetInputState() const noexcept { return _inputState; }
         [[nodiscard]] InputState& GetInputState() noexcept { return _inputState; }
+        [[nodiscard]] MicrophoneState& GetMicrophoneState() noexcept { return _micState; }
         std::optional<RenderMode> GetRenderMode() const noexcept { return _renderState.GetRenderMode(); }
         const ScreenLayoutData& GetScreenLayoutData() const noexcept { return _screenLayout; }
     private:
         static constexpr auto REGEX_OPTIONS = std::regex_constants::ECMAScript | std::regex_constants::optimize;
         [[gnu::cold]] void ApplyConfig(const CoreConfig& config) noexcept;
+
+        /// Tells the frontend about a change to our video output that \c SET_GEOMETRY can't express:
+        /// a new maximum size (i.e. a new internal resolution),
+        /// or a new OpenGL context (or no longer needing one).
+        /// Either one makes the frontend rebuild its video driver.
+        /// \param oldMaxSize \c ScreenLayoutData::MaxBufferSize from before the change.
+        [[gnu::cold]] void UpdateSystemAvInfo(glm::uvec2 oldMaxSize) noexcept;
+        [[gnu::cold]] void FallBackToSoftwareRenderer() noexcept;
+        [[gnu::cold]] void CancelShaderCompileTask() noexcept;
+        static void ShowShaderCompileProgress(int compiled, int total) noexcept;
         [[gnu::cold]] bool RunDeferredInitialization() noexcept;
         [[gnu::cold]] void InstallNdsSram() noexcept;
+
+        /// Tells the frontend where the console's memory sits in the DS's address space,
+        /// so that cheats, achievements, and memory viewers can reach it.
+        /// Must be called each time the console is (re)created,
+        /// as the buffers move with it.
+        [[gnu::cold]] void RegisterMemoryMap() const noexcept;
         [[gnu::cold]] void StartConsole();
         [[gnu::cold]] void SetConsoleTime(melonDS::NDS& nds) noexcept;
         [[gnu::cold]] void SetConsoleTime(melonDS::NDS& nds, local_seconds time) noexcept;
+        /// \return The header of the loaded NDS ROM,
+        /// or \c nullptr if there isn't one (or if it's too short to be trusted).
+        [[nodiscard]] const melonDS::NDSHeader* LoadedHeader() const noexcept;
+        /// \return \c true if the loaded game was temporarily installed onto the DSi NAND.
+        [[nodiscard]] bool IsDsiwareSession() const noexcept;
+        [[gnu::cold]] void UninstallDsiwareIfNeeded() noexcept;
         [[gnu::cold]] void UninstallDsiware(melonDS::DSi_NAND::NANDImage& nand) noexcept;
         [[gnu::cold]] static void ExportDsiwareSaveData(
             melonDS::DSi_NAND::NANDMount& nand,
@@ -131,6 +153,7 @@ namespace MelonDsDs {
 
         const melonDS::AdapterData* SelectNetworkInterface(std::span<const melonDS::AdapterData> adapters) const noexcept;
 
+        [[gnu::cold]] retro::task::TaskSpec ShaderCompileTask() noexcept;
         retro::task::TaskSpec PowerStatusUpdateTask() noexcept;
         retro::task::TaskSpec OnScreenDisplayTask() noexcept;
         retro::task::TaskSpec FlushGbaSramTask() noexcept;
@@ -168,7 +191,14 @@ namespace MelonDsDs {
         const bool _initialized = true;
         bool _ndsSramInstalled = false;
         bool _deferredInitializationPending = false;
+        /// If set, we report a maximum geometry one row taller than we need,
+        /// so that we can change it whenever the frontend needs to rebuild its video driver.
+        /// \see UpdateSystemAvInfo
+        bool _nudgeMaxHeight = false;
         uint32_t _flushTaskId = 0;
+        /// non-nullopt while the task is compiling melonDS's shaders;
+        /// the console can't emulate a frame until it finishes.
+        std::optional<uint32_t> _shaderCompileTaskId = std::nullopt;
     };
 }
 #endif //MELONDSDS_CORE_HPP

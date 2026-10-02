@@ -25,6 +25,7 @@
 #undef isnan
 #include <fmt/format.h>
 #include "std/chrono.hpp"
+#include "std/span.hpp"
 
 namespace retro {
     constexpr unsigned DEFAULT_ERROR_DURATION = 5000; // in ms
@@ -50,22 +51,22 @@ namespace retro {
 
     template <typename... T>
     void debug(fmt::format_string<T...> format, T&&... args) noexcept {
-        fmt_log(RETRO_LOG_DEBUG, format, fmt::make_format_args(args...));
+        fmt_log(RETRO_LOG_DEBUG, format.get(), fmt::make_format_args(args...));
     }
 
     template <typename... T>
     void info(fmt::format_string<T...> format, T&&... args) noexcept {
-        fmt_log(RETRO_LOG_INFO, format, fmt::make_format_args(args...));
+        fmt_log(RETRO_LOG_INFO, format.get(), fmt::make_format_args(args...));
     }
 
     template <typename... T>
     void warn(fmt::format_string<T...> format, T&&... args) noexcept {
-        fmt_log(RETRO_LOG_WARN, format, fmt::make_format_args(args...));
+        fmt_log(RETRO_LOG_WARN, format.get(), fmt::make_format_args(args...));
     }
 
     template <typename... T>
     void error(fmt::format_string<T...> format, T&&... args) noexcept {
-        fmt_log(RETRO_LOG_ERROR, format, fmt::make_format_args(args...));
+        fmt_log(RETRO_LOG_ERROR, format.get(), fmt::make_format_args(args...));
     }
 
     [[gnu::format(printf, 2, 0)]]
@@ -96,6 +97,8 @@ namespace retro {
     std::optional<retro_language> get_language() noexcept;
     bool set_geometry(const retro_game_geometry& geometry) noexcept;
     bool set_system_av_info(const retro_system_av_info& av_info) noexcept;
+    bool set_memory_maps(const retro_memory_map& map) noexcept;
+    bool set_memory_maps(std::span<const retro_memory_descriptor> descriptors) noexcept;
     std::optional<std::string_view> username() noexcept;
     void set_option_visible(const char* key, bool visible) noexcept;
     bool supports_power_status() noexcept;

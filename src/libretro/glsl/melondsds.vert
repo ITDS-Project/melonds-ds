@@ -7,16 +7,16 @@ layout(std140) uniform uConfig
     vec4 cursorPos;
     bool cursorVisible;
 };
-in vec2 pos;
-in vec2 texcoord;
-smooth out vec2 fTexcoord;
+in vec2 vPosition;
+in vec3 vTexcoord;
+smooth out vec3 fTexcoord;
 void main()
 {
     vec4 fpos;
-    fpos.xy = ((pos * 2.0) / uScreenSize) - 1.0;
+    fpos.xy = ((vPosition * 2.0) / uScreenSize) - 1.0;
     fpos.y *= -1;
     fpos.z = 0.0;
     fpos.w = 1.0;
     gl_Position = fpos;
-    fTexcoord = texcoord;
+    fTexcoord = vTexcoord;
 }

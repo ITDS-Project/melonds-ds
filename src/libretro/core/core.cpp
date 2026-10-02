@@ -16,10 +16,9 @@
 
 #include "core.hpp"
 
+#include <array>
 #include <charconv>
 #include <DSi.h>
-#include <GPU3D_OpenGL.h>
-#include <GPU3D_Soft.h>
 
 #include <retro_assert.h>
 
@@ -49,6 +48,35 @@ using namespace melonDS::DSi_NAND;
 
 constexpr size_t DS_MEMORY_SIZE = 0x400000;
 constexpr size_t DSI_MEMORY_SIZE = 0x1000000;
+
+/// Where main RAM begins in the ARM9's address space.
+constexpr size_t MAIN_RAM_ADDRESS = 0x02000000;
+
+/// Selects the 16MB window that main RAM occupies (0x02000000 to 0x02FFFFFF).
+constexpr size_t MAIN_RAM_SELECT = 0xFF000000;
+
+/// Offsets within that window.
+/// Main RAM mirrors through whichever of these bits it's too small to use.
+constexpr size_t MAIN_RAM_WINDOW_MASK = 0x00FFFFFF;
+
+/// Where the ARM9's ITCM begins; the CP15 fixes it at 0.
+constexpr size_t ITCM_ADDRESS = 0x00000000;
+
+/// Selects the 32MB window that ITCM occupies,
+/// which is the virtual size that the DS firmware gives it.
+/// libnds links ITCM code at 0x01000000 and relies on this.
+constexpr size_t ITCM_SELECT = 0xFE000000;
+
+/// The bits of that window that ITCM's 32KB doesn't use,
+/// so that the rest of it mirrors them.
+constexpr size_t ITCM_DISCONNECT = 0x01FF8000;
+
+/// Where RetroAchievements looks for the ARM9's DTCM, on both the DS and the DSi.
+/// See the "Nintendo DS" entry in rcheevos' \c consoleinfo.c.
+/// A DSi really does start with its DTCM here,
+/// though most games move it somewhere else.
+constexpr size_t DTCM_PSEUDO_ADDRESS = 0x0E000000;
+
 static const char* const INTERNAL_ERROR_MESSAGE =
     "An internal error occurred with melonDS DS. "
     "Please contact the developer with the log file.";
@@ -60,7 +88,8 @@ static const char* const UNKNOWN_ERROR_MESSAGE =
 date::local_seconds LocalTime() noexcept {
     using namespace std::chrono;
 
-    std::tm tm = fmt::localtime(system_clock::to_time_t(system_clock::now()));
+    std::time_t now = system_clock::to_time_t(system_clock::now());
+    std::tm tm = *std::localtime(&now);
 
     year_month_day date {year{tm.tm_year + 1900}, month{tm.tm_mon + 1u}, day{(unsigned)tm.tm_mday}};
     seconds time = hours{tm.tm_hour} + minutes{tm.tm_min} + seconds{tm.tm_sec};
@@ -74,16 +103,6 @@ MelonDsDs::CoreState::~CoreState() noexcept {
     melonDS::NDS::Current = nullptr;
 }
 
-retro_system_av_info MelonDsDs::CoreState::GetSystemAvInfo(RenderMode renderer) const noexcept {
-    return {
-        .geometry = _screenLayout.Geometry(renderer),
-        .timing {
-            .fps = FPS,
-            .sample_rate = SAMPLE_RATE,
-        },
-    };
-}
-
 retro_system_av_info MelonDsDs::CoreState::GetSystemAvInfo() const noexcept {
 #ifndef NDEBUG
     if (!_messageScreen) {
@@ -91,39 +110,82 @@ retro_system_av_info MelonDsDs::CoreState::GetSystemAvInfo() const noexcept {
     }
 #endif
 
-    std::optional<RenderMode> renderer = _renderState.GetRenderMode();
-    retro_assert(renderer.has_value());
+    retro_system_av_info av {
+        .geometry = _screenLayout.Geometry(),
+        .timing {
+            .fps = FPS,
+            .sample_rate = SAMPLE_RATE,
+        },
+    };
 
-    return GetSystemAvInfo(*renderer);
+    if (_nudgeMaxHeight) {
+        // See UpdateSystemAvInfo
+        av.geometry.max_height += 1;
+    }
+
+    return av;
 }
 
 void MelonDsDs::CoreState::UnloadGame() noexcept {
-    if (Console && Console->IsRunning()) {
+    // Just in case the frontend forgets to stop the rumbling
+    _inputState.StopRumble();
+
+    if (!Console) {
+        // The console object may be uninitialized
+        // if unloading a game after exiting from the error screen.
+        return;
+    }
+
+    if (Console->IsRunning()) {
         // If the NDS wasn't already stopped due to some internal event...
         Console->Stop();
     }
 
-    if (_ndsInfo) {
-        // If this session involved a loaded DS game...
-
-        retro_assert(!_ndsInfo->GetData().empty());
-        const melonDS::NDSHeader& header = *reinterpret_cast<const melonDS::NDSHeader*>(_ndsInfo->GetData().data());
-        if (header.IsDSiWare()) {
-            // And that game was a DSiWare game...
-            retro_assert(Console->ConsoleType == 1);
-            retro_assert(dynamic_cast<melonDS::DSi*>(Console.get()) != nullptr);
-
-            melonDS::DSi& dsi = *static_cast<melonDS::DSi*>(Console.get());
-            UninstallDsiware(dsi.GetNAND());
-        }
-    }
+    UninstallDsiwareIfNeeded();
 
     Console = nullptr;
     melonDS::NDS::Current = nullptr;
 }
 
+const melonDS::NDSHeader* MelonDsDs::CoreState::LoadedHeader() const noexcept {
+    if (!_ndsInfo || _ndsInfo->GetData().size() < sizeof(melonDS::NDSHeader))
+        return nullptr;
+
+    return reinterpret_cast<const melonDS::NDSHeader*>(_ndsInfo->GetData().data());
+}
+
+bool MelonDsDs::CoreState::IsDsiwareSession() const noexcept {
+    // Mirrors the condition that installs the title in the first place;
+    // see GetDSiArgs in config/console.cpp.
+    // These two must stay in lockstep,
+    // or a title could be installed and never removed (or vice versa).
+    if (!Console || static_cast<ConsoleType>(Console->ConsoleType) != ConsoleType::DSi)
+        return false;
+
+    const melonDS::NDSHeader* header = LoadedHeader();
+
+    return header && RequiresNandInstall(*header);
+}
+
+void MelonDsDs::CoreState::UninstallDsiwareIfNeeded() noexcept {
+    if (!IsDsiwareSession())
+        return;
+
+    retro_assert(dynamic_cast<melonDS::DSi*>(Console.get()) != nullptr);
+
+    melonDS::DSi& dsi = *static_cast<melonDS::DSi*>(Console.get());
+    UninstallDsiware(dsi.GetNAND());
+}
+
 void MelonDsDs::CoreState::Run() noexcept {
     ZoneScopedN(TracyFunction);
+
+    if (_renderState.SoftwareFallbackRequested()) [[unlikely]] {
+        // The OpenGL context the frontend gave us turned out to be unusable.
+        // This has to come before the deferred initialization below,
+        // or StartConsole would try to build melonDS's OpenGL renderer on that same context.
+        FallBackToSoftwareRenderer();
+    }
 
     if (_deferredInitializationPending && !RunDeferredInitialization()) [[unlikely]] {
         // If we needed to run any extra setup, but that process failed...
@@ -156,9 +218,9 @@ void MelonDsDs::CoreState::Run() noexcept {
         // If the global state needed for rendering is ready...
         _inputState.Update(Config, _screenLayout);
         _inputState.Apply(nds, _screenLayout, _micState, Config);
-        std::array<int16_t, 735> buffer {};
-        _micState.Read(buffer);
-        nds.MicInputFrame(buffer.data(), buffer.size());
+        // melonDS pulls microphone samples as it needs them
+        // (see Platform::Mic_ReadInput in platform/mic.cpp),
+        // so there's nothing to push here.
 
         if (_screenLayout.Dirty()) {
             // If the active screen layout has changed (either by settings or by hotkey)...
@@ -166,9 +228,9 @@ void MelonDsDs::CoreState::Run() noexcept {
             // Apply the new screen layout
             _screenLayout.Update();
 
-            RenderMode renderer = Console->GPU.GetRenderer3D().Accelerated ? RenderMode::OpenGl : RenderMode::Software;
             // And update the geometry
-            if (!retro::set_geometry(_screenLayout.Geometry(renderer))) {
+            // (the layout never changes the maximum size, so the frontend can keep its video output)
+            if (!retro::set_geometry(_screenLayout.Geometry())) {
                 retro::warn("Failed to update geometry after screen layout change");
             }
 
@@ -179,17 +241,46 @@ void MelonDsDs::CoreState::Run() noexcept {
             SetConsoleTime(nds, LocalTime());
         }
 
-        // NDS::RunFrame renders the Nintendo DS state to a framebuffer,
-        // which is then drawn to the screen by _renderState.Render
-        {
-            ZoneScopedN("NDS::RunFrame");
-            nds.RunFrame();
+        // melonDS's compute renderer throws away all of its shaders whenever its settings change,
+        // and it can't emulate a frame until they're compiled again.
+        // That takes a few seconds, so a task compiles them a slice at a time
+        // while we keep handing the frontend frames; see ShaderCompileTask.
+        bool compiling = nds.GetRenderer().NeedsShaderCompile();
+        if (compiling && !_shaderCompileTaskId) [[unlikely]] {
+            _shaderCompileTaskId = retro::task::push(ShaderCompileTask());
+        }
+
+        if (!compiling) [[likely]] {
+            // NDS::RunFrame renders the Nintendo DS state to a framebuffer,
+            // which is then drawn to the screen by _renderState.Render
+            {
+                ZoneScopedN("NDS::RunFrame");
+                nds.RunFrame();
+            }
+
+            // The Rumble Pak was flipped an unknown number of times during that frame;
+            // turn those into a single level before anything else can block.
+            _inputState.UpdateRumble();
+        }
+        else {
+            // Nothing is driving the Rumble Pak while the console is stopped
+            _inputState.StopRumble();
         }
 
         _renderState.Render(nds, _inputState, Config, _screenLayout);
         RenderAudio(*Console);
 
+        // Among other things, this is what compiles the shaders
         retro::task::check();
+
+        if (_renderState.SoftwareFallbackRequested()) [[unlikely]] {
+            // The OpenGL renderer just proved unusable (most likely while compiling shaders)
+            FallBackToSoftwareRenderer();
+        }
+    }
+    else {
+        // No frames are running, so nothing is driving the Rumble Pak.
+        _inputState.StopRumble();
     }
 }
 
@@ -209,11 +300,17 @@ void MelonDsDs::CoreState::Reset() {
     if (optional<retro::task::TaskHandle> task = retro::task::find(_flushTaskId)) {
         task->Cancel();
     }
+
+    // The OpenGL context isn't guaranteed to be current outside retro_run,
+    // so the shader-compiling task mustn't be given a slice by the check() below.
+    // Run() starts a new one where this left off; melonDS remembers how far it got.
+    CancelShaderCompileTask();
+
     retro::task::check();
     _savestateSize = std::nullopt;
 
     retro_assert(Console != nullptr);
-    RegisterCoreOptions();
+    RegisterCoreOptions(Config);
     ParseConfig(Config);
     ApplyConfig(Config);
     _syncClock = Config.StartTimeMode() == StartTimeMode::Sync;
@@ -230,6 +327,13 @@ void MelonDsDs::CoreState::Reset() {
 
     std::vector<melonDS::ARCode> cheats = std::move(Console->AREngine.Cheats);
 
+    // ParseConfig has already run, so this is the console mode we're about to switch *to*.
+    // A title that stays on the DSi can stay installed; one that's leaving must be removed now,
+    // because by the time we unload it there'll be no NAND to remove it from.
+    if (ResolveConsoleType(Config.ConsoleMode(), LoadedHeader()) != ConsoleType::DSi) {
+        UninstallDsiwareIfNeeded();
+    }
+
     Console = nullptr;
     melonDS::NDS::Current = nullptr;
     Console = CreateConsole(
@@ -241,6 +345,7 @@ void MelonDsDs::CoreState::Reset() {
     );
     retro_assert(Console != nullptr);
     melonDS::NDS::Current = Console.get();
+    RegisterMemoryMap(); // The old console's buffers went with it, so refresh the frontend's
     // TODO: Don't throw out the NDS object (unless changing console type), customize it instead
     if (!ndsSram.empty()) {
         Console->SetNDSSave(ndsSram.data(), ndsSram.size());
@@ -255,21 +360,10 @@ void MelonDsDs::CoreState::Reset() {
     _ndsSramInstalled = false;
     InitFlushFirmwareTask();
 
-    if (std::optional<retro::task::TaskHandle> rumble_task = retro::task::find(RUMBLE_TASK)) {
-        // Stop the existing rumble task, if any
-        rumble_task->Finish();
-    }
-
-    if (const auto* gbacart = Console->GetGBACart()) {
-        // If the console has a GBA cart (even if it's not a real ROM)...
-        _inputState.SetSlot2Input(*gbacart); // ...then let the input system know.
-        _inputState.SetConfig(Config);
-
-        if (gbacart->Type() == melonDS::GBACart::CartType::RumblePak) {
-            // If the console has a rumble pak...
-            retro::task::push(_inputState.RumbleTask());
-        }
-    }
+    // Tell the input system what's in Slot-2 now, if anything;
+    // a Rumble Pak that's just been removed has to release the motors.
+    _inputState.SetSlot2Input(Console->GetGBACart());
+    _inputState.SetConfig(Config);
 
 
     StartConsole();
@@ -335,7 +429,7 @@ bool MelonDsDs::CoreState::InitErrorScreen(const config_exception& e) noexcept {
     retro::task::reset();
     _messageScreen = std::make_unique<error::ErrorScreen>(e);
     Config.SetConfiguredRenderer(RenderMode::Software);
-    _renderState.Apply(Config);
+    _renderState.Apply(Config, Console.get());
     _screenLayout.Apply(Config, _renderState);
     _screenLayout.Update();
     retro::error("Error screen initialized");
@@ -344,6 +438,30 @@ bool MelonDsDs::CoreState::InitErrorScreen(const config_exception& e) noexcept {
 
 void MelonDsDs::CoreState::RenderErrorScreen() noexcept {
     assert(_messageScreen != nullptr);
+
+    if (retro::is_variable_updated()) [[unlikely]] {
+        // The error screen follows the same layout settings as the emulated screens,
+        // so keep it in step with whatever the player changes while it's shown.
+        ParseConfig(Config);
+        Config.SetConfiguredRenderer(RenderMode::Software);
+        _renderState.Apply(Config, Console.get());
+        _screenLayout.Apply(Config, _renderState);
+        _inputState.SetConfig(Config);
+        _screenLayout.SetDirty();
+    }
+
+    // The screen layout hotkey works here too, even though there's no console to drive
+    _inputState.Update(Config, _screenLayout);
+    _inputState.Apply(_screenLayout);
+
+    if (_screenLayout.Dirty()) {
+        _screenLayout.Update();
+
+        if (!retro::set_geometry(_screenLayout.Geometry())) {
+            retro::warn("Failed to update geometry after screen layout change");
+        }
+    }
+
     _renderState.Render(*_messageScreen, Config, _screenLayout);
 }
 
@@ -400,10 +518,7 @@ void MelonDsDs::CoreState::SetConsoleTime(melonDS::NDS& nds) noexcept {
             break;
         }
         case StartTimeMode::Absolute: {
-            const auto tpm = floor<seconds>(now);
-            const auto dp = floor<days>(tpm);
-            auto time = make_time(tpm-dp);
-            targetTime = Config.AbsoluteStartDateTime() + time.seconds();
+            targetTime = Config.AbsoluteStartDateTime();
             retro::debug("Starting the RTC at {:%F %r} (ignoring the local time)", ToSystemTime(targetTime));
             break;
         }
@@ -449,14 +564,17 @@ void MelonDsDs::CoreState::StartConsole() {
         const auto& header = *reinterpret_cast<const melonDS::NDSHeader*>(_ndsInfo->GetData().data());
         bool isDsiMode = Console->ConsoleType == static_cast<int>(ConsoleType::DSi);
         bool isDirectBootConfigured = Config.BootMode() == BootMode::Direct;
-        if (isDirectBootConfigured && isDsiMode && header.IsDSiWare()) {
-            // If we're in DSi mode and this is a DSiWare game...
+        if (isDirectBootConfigured && isDsiMode && RequiresNandInstall(header)) {
+            // If we're in DSi mode and this is a DSiWare title on the NAND...
             SetUpDSiWareDirectBoot(*static_cast<melonDS::DSi*>(Console.get()), header);
             // upstream melonDS doesn't support direct boot for DSiWare,
             // but this core does thanks to discoveries by CasualPokePlayer
         }
-        else if (Console->GetNDSCart() && !header.IsDSiWare() && (isDirectBootConfigured || Console->NeedsDirectBoot())) {
-            // Else if a regular NDS cart is inserted (even in DSi mode)...
+        else if (Console->GetNDSCart() && (isDirectBootConfigured || Console->NeedsDirectBoot())) {
+            // Else if a cart is inserted (even in DSi mode)...
+            // Only a title installed onto the NAND skips the cart slot,
+            // so anything that's actually in the slot is booted from it --
+            // including homebrew that's merely flagged as DSiWare.
 
             if (const char* ptr = path_basename(_ndsInfo->GetPath().data()); ptr) {
                 // If we know the name of the loaded ROM...
@@ -495,7 +613,7 @@ void MelonDsDs::CoreState::ResetRenderState() {
 }
 
 void MelonDsDs::CoreState::DestroyRenderState() {
-    _renderState.ContextDestroyed();
+    _renderState.ContextDestroyed(Console.get());
 }
 
 bool MelonDsDs::CoreState::LoadGame(unsigned type, std::span<const retro_game_info> game) noexcept try {
@@ -509,7 +627,7 @@ bool MelonDsDs::CoreState::LoadGame(unsigned type, std::span<const retro_game_in
             "Failed to set the required XRGB8888 pixel format for rendering; it may not be supported.");
     }
 
-    if (RegisterCoreOptions()) {
+    if (RegisterCoreOptions(Config)) {
         ParseConfig(Config);
         _optionVisibility.Update();
     }
@@ -528,12 +646,18 @@ bool MelonDsDs::CoreState::LoadGame(unsigned type, std::span<const retro_game_in
 
     retro_assert(Console != nullptr);
     melonDS::NDS::Current = Console.get();
+    RegisterMemoryMap();
 
-
-    if (Console->GetNDSCart()) {
-        assert(!Console->GetNDSCart()->GetHeader().IsDSiWare());
-        // DSi mode should've been forced if loading a DSiWare game
-        InitNdsSave(*Console->GetNDSCart());
+    if (melonDS::NDSCart::CartCommon* cart = Console->GetNDSCart()) {
+        // A title installed onto the NAND isn't inserted into the cart slot,
+        // so it can only be in the slot if the player forced DS mode.
+        // Homebrew flagged as DSiWare is never installed,
+        // so it may legitimately be in the slot in either mode.
+        retro_assert(
+            !RequiresNandInstall(cart->GetHeader()) ||
+            static_cast<ConsoleType>(Console->ConsoleType) == ConsoleType::DS
+        );
+        InitNdsSave(*cart);
     }
 
     if (_gbaInfo && _gbaSaveInfo && Console->GetGBASave() && Console->GetGBASaveLength()) {
@@ -546,16 +670,9 @@ bool MelonDsDs::CoreState::LoadGame(unsigned type, std::span<const retro_game_in
         retro::info("No GBA SRAM was provided.");
     }
 
-    if (const auto* gbacart = Console->GetGBACart()) {
-        // If the console has a GBA cart (even if it's not a real ROM)...
-        _inputState.SetSlot2Input(*gbacart); // ...then let the input system know.
-        _inputState.SetConfig(Config);
-
-        if (gbacart->Type() == melonDS::GBACart::CartType::RumblePak) {
-            // If the console has a rumble pak...
-            retro::task::push(_inputState.RumbleTask());
-        }
-    }
+    // Let the input system know what's in Slot-2, if anything.
+    _inputState.SetSlot2Input(Console->GetGBACart());
+    _inputState.SetConfig(Config);
 
     if (retro::supports_power_status()) {
         retro::task::push(PowerStatusUpdateTask());
@@ -570,7 +687,7 @@ bool MelonDsDs::CoreState::LoadGame(unsigned type, std::span<const retro_game_in
 
     InitFlushFirmwareTask();
 
-    if (_renderState.GetRenderMode() == RenderMode::OpenGl) {
+    if (std::optional<RenderMode> mode = _renderState.GetRenderMode(); mode && UsesOpenGl(*mode)) {
         retro::info("Deferring initialization until the OpenGL context is ready");
         _deferredInitializationPending = true;
     }
@@ -617,7 +734,7 @@ void MelonDsDs::CoreState::UninstallDsiware(melonDS::DSi_NAND::NANDImage& nand) 
     retro_assert(nand);
 
     const auto& header = *reinterpret_cast<const melonDS::NDSHeader*>(_ndsInfo->GetData().data());
-    retro_assert(header.IsDSiWare());
+    retro_assert(RequiresNandInstall(header));
 
     if (NANDMount mount = NANDMount(nand)) {
         // TODO: Report an error if the title doesn't exist
@@ -671,7 +788,8 @@ void MelonDsDs::CoreState::ApplyConfig(const CoreConfig& config) noexcept {
     MicInputMode oldMicInputMode = config.MicInputMode();
 
     std::optional<RenderMode> oldRenderer = _renderState.GetRenderMode();
-    _renderState.Apply(config);
+    glm::uvec2 oldMaxSize = _screenLayout.MaxBufferSize();
+    _renderState.Apply(config, Console.get());
     _screenLayout.Apply(config, _renderState);
     _inputState.SetConfig(config);
     _micState.SetConfig(config);
@@ -697,17 +815,84 @@ void MelonDsDs::CoreState::ApplyConfig(const CoreConfig& config) noexcept {
         if (oldRenderer != newRenderer) {
             // If we're switching renderer modes...
             retro::debug("Switching render mode from {} to {}", *oldRenderer, *newRenderer);
-            retro_system_av_info av = GetSystemAvInfo(*newRenderer);
-            if (retro::set_system_av_info(av)) {
-                retro::info("Updated system AV info for new renderer");
-            }
-            else {
-                retro::warn("Failed to update system AV info for new renderer");
-            }
         }
 
         _renderState.UpdateRenderer(Config, *Console);
+        UpdateSystemAvInfo(oldMaxSize);
         _screenLayout.SetDirty();
+    }
+    else {
+        // The frontend will learn about our first context and geometry from retro_get_system_av_info
+        (void)_renderState.TakeContextChange();
+    }
+}
+
+// RetroArch sizes its framebuffer by the larger of the two maximum dimensions,
+// so UpdateSystemAvInfo's extra row must never make the height the larger one.
+static_assert(MelonDsDs::MaxBufferHeight(1) + 1 < MelonDsDs::MaxBufferWidth(1));
+
+void MelonDsDs::CoreState::UpdateSystemAvInfo(glm::uvec2 oldMaxSize) noexcept {
+    ZoneScopedN(TracyFunction);
+    bool contextChanged = _renderState.TakeContextChange();
+    bool resized = _screenLayout.MaxBufferSize() != oldMaxSize;
+
+    if (!contextChanged && !resized) {
+        // Anything else (like a new screen layout) goes through SET_GEOMETRY once Run() updates the layout
+        return;
+    }
+
+    if (contextChanged && !resized) {
+        // We've asked the frontend for a new OpenGL context (or told it we're done with one),
+        // but it only acts on that when it rebuilds its video driver,
+        // and RetroArch only does *that* when our maximum geometry changes.
+        // So we change it by one row, which costs nothing (see the static_assert above).
+        _nudgeMaxHeight = !_nudgeMaxHeight;
+    }
+
+    retro_system_av_info av = GetSystemAvInfo();
+    if (retro::set_system_av_info(av)) {
+        retro::info("Updated system AV info (maximum size {}x{})", av.geometry.max_width, av.geometry.max_height);
+    }
+    else {
+        retro::warn("Failed to update system AV info");
+    }
+}
+
+void MelonDsDs::CoreState::CancelShaderCompileTask() noexcept {
+    if (!_shaderCompileTaskId) {
+        return;
+    }
+
+    if (optional<retro::task::TaskHandle> task = retro::task::find(*_shaderCompileTaskId)) {
+        task->Cancel();
+    }
+
+    _shaderCompileTaskId = std::nullopt;
+}
+
+void MelonDsDs::CoreState::FallBackToSoftwareRenderer() noexcept {
+    ZoneScopedN(TracyFunction);
+    retro::warn("Falling back to the software renderer");
+
+    // The renderer whose shaders were being compiled is about to be replaced
+    CancelShaderCompileTask();
+
+    glm::uvec2 oldMaxSize = _screenLayout.MaxBufferSize();
+    std::string message = _renderState.FallBackToSoftware(Config, Console.get());
+    _screenLayout.Apply(Config, _renderState);
+
+    // The frontend sized its output for the OpenGL renderer; tell it what we're really producing now
+    UpdateSystemAvInfo(oldMaxSize);
+
+    if (Console && !_deferredInitializationPending) {
+        // (If initialization is still pending, StartConsole will install the renderer itself)
+        _renderState.UpdateRenderer(Config, *Console);
+    }
+
+    _screenLayout.SetDirty();
+
+    if (!message.empty()) {
+        retro::set_warn_message(message.c_str());
     }
 }
 
@@ -915,7 +1100,67 @@ bool MelonDsDs::CoreState::Unserialize(std::span<const std::byte> data) noexcept
         return false;
     }
 
-    return Console->DoSavestate(&savestate) && !savestate.Error;
+    if (!(Console->DoSavestate(&savestate) && !savestate.Error))
+        return false;
+
+    // The loaded state's Rumble Pak register may differ from the one we just left,
+    // but melonDS won't report that as a flip;
+    // drop the buffered activity so the new timeline starts quiet.
+    _inputState.StopRumble();
+
+    return true;
+}
+
+void MelonDsDs::CoreState::RegisterMemoryMap() const noexcept {
+    ZoneScopedN(TracyFunction);
+    retro_assert(Console != nullptr);
+
+    // A DS's 4MB repeats four times across the 16MB window at 0x02000000,
+    // while a DSi's 16MB fills it exactly;
+    // disconnecting the window bits that the RAM doesn't need declares those mirrors.
+    // NDS::MainRAMMask would say the same thing,
+    // except that a DSi changes it at runtime as the firmware unlocks the extra 12MB.
+    size_t mainRamSize = GetMemorySize(RETRO_MEMORY_SYSTEM_RAM);
+    retro_assert(mainRamSize != 0);
+
+    std::array<retro_memory_descriptor, 3> descriptors = {};
+
+    retro_memory_descriptor& mainRam = descriptors[0];
+    mainRam.flags = RETRO_MEMDESC_SYSTEM_RAM;
+    mainRam.ptr = Console->MainRAM;
+    mainRam.start = MAIN_RAM_ADDRESS;
+    mainRam.select = MAIN_RAM_SELECT;
+    mainRam.disconnect = MAIN_RAM_WINDOW_MASK & ~(mainRamSize - 1);
+    mainRam.len = mainRamSize;
+    mainRam.addrspace = nullptr;
+
+    retro_memory_descriptor& itcm = descriptors[1];
+    itcm.flags = RETRO_MEMDESC_SYSTEM_RAM;
+    itcm.ptr = Console->ARM9.ITCM;
+    itcm.start = ITCM_ADDRESS;
+    itcm.select = ITCM_SELECT;
+    itcm.disconnect = ITCM_DISCONNECT;
+    itcm.len = melonDS::ITCMPhysicalSize;
+    itcm.addrspace = nullptr;
+
+    // DTCM is moveable, so it has no fixed address to describe;
+    // the ARM9 puts it at 0x027C0000 on a retail DS and wherever the game asks otherwise.
+    // Reads at its real address hit the main RAM mirror that surrounds it instead,
+    // because main RAM comes first in this map.
+    retro_memory_descriptor& dtcm = descriptors[2];
+    dtcm.flags = RETRO_MEMDESC_SYSTEM_RAM;
+    dtcm.ptr = Console->ARM9.DTCM;
+    dtcm.start = DTCM_PSEUDO_ADDRESS;
+    dtcm.select = 0;
+    dtcm.disconnect = 0;
+    dtcm.len = melonDS::DTCMPhysicalSize;
+    dtcm.addrspace = nullptr;
+
+    std::span<const retro_memory_descriptor> memoryMap(descriptors.data(), descriptors.size());
+    if (!retro::set_memory_maps(memoryMap)) {
+        // Not fatal; the frontend can still reach main RAM through retro_get_memory_data.
+        retro::warn("Frontend refused the memory map; cheats and achievements may not work.");
+    }
 }
 
 std::byte* MelonDsDs::CoreState::GetMemoryData(unsigned id) noexcept {

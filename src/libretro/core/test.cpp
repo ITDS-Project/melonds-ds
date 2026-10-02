@@ -16,10 +16,15 @@
 
 #include "test.hpp"
 
+#include <cmath>
+#include <string_view>
+
 #include <string/stdstring.h>
 
+#include "config/console.hpp"
 #include "core.hpp"
 #include "environment.hpp"
+#include "input/rumble.hpp"
 
 namespace MelonDsDs
 {
@@ -182,6 +187,13 @@ extern "C" bool melondsds_is_software_renderer() {
     return mode && *mode == RenderMode::Software;
 }
 
+extern "C" bool melondsds_is_compute_renderer() {
+    using namespace MelonDsDs;
+    auto mode = Core.GetRenderMode();
+
+    return mode && *mode == RenderMode::Compute;
+}
+
 extern "C" unsigned melondsds_num_cheats() {
     using namespace MelonDsDs;
     const auto *console = Core.GetConsole();
@@ -218,10 +230,110 @@ extern "C" int32_t melondsds_get_solar_sensor_level() {
     return solar->GetLightLevel();
 }
 
+/// \return The strength most recently computed for the frontend's rumble motors,
+/// or -1 if there's no Rumble Pak in Slot-2.
+extern "C" int32_t melondsds_get_rumble_level() {
+    using namespace MelonDsDs;
+
+    return Core.GetInputState().RumbleLevel();
+}
+
+/// \return The number of Rumble Pak register toggles counted in the most recent frame,
+/// or -1 if there's no Rumble Pak in Slot-2.
+extern "C" int32_t melondsds_get_rumble_edges() {
+    using namespace MelonDsDs;
+
+    return Core.GetInputState().RumbleEdges();
+}
+
+/// \return The number of frames that the rumble envelope averages over.
+extern "C" uint32_t melondsds_rumble_envelope_window() {
+    return static_cast<uint32_t>(MelonDsDs::RUMBLE_WINDOW_FRAMES);
+}
+
+/// Runs a fresh rumble envelope over a synthetic series of per-frame toggle counts,
+/// without touching the console or the frontend's motors.
+///
+/// \param edges The number of Rumble Pak register toggles in each frame.
+/// \param count The length of \c edges, and of \c out.
+/// \param out Receives the motor strength that each frame would produce.
+/// \return The number of frames written to \c out.
+extern "C" uint32_t melondsds_rumble_filter(const uint32_t* edges, uint32_t count, uint16_t* out) {
+    using namespace MelonDsDs;
+
+    if (!edges || !out)
+        return 0;
+
+    RumbleEnvelope envelope;
+    for (uint32_t i = 0; i < count; ++i) {
+        envelope.Push(edges[i]);
+        out[i] = static_cast<uint16_t>(std::lround(envelope.Level() * UINT16_MAX));
+    }
+
+    return count;
+}
+
+/// Copies halfwords out of the sub engine's background VRAM,
+/// the way the emulated console sees it at <tt>0x06200000 + offset</tt>.
+/// libnds's demo console keeps its tile map here,
+/// so this is how the tests read the text that homebrew prints.
+///
+/// \param offset Where to start copying, in bytes past the start of the sub engine's background VRAM.
+/// \param out Receives the copied halfwords.
+/// \param count The number of halfwords to copy.
+/// \return The number of halfwords written to \c out,
+/// or 0 if there's no console.
+extern "C" uint32_t melondsds_read_sub_bg_vram(uint32_t offset, uint16_t* out, uint32_t count) {
+    using namespace MelonDsDs;
+    const melonDS::NDS* console = Core.GetConsole();
+
+    if (!console || !out)
+        return 0;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        out[i] = console->GPU.ReadVRAM_BBG<uint16_t>(offset + i * sizeof(uint16_t));
+    }
+
+    return count;
+}
+
 extern "C" unsigned melondsds_get_controller_port_device(unsigned port) noexcept {
     using namespace MelonDsDs;
 
     return Core.GetInputState().GetControllerPortDevice(port);
+}
+
+/// \return The type of the emulated console
+/// (0 for a DS, 1 for a DSi, matching melonDS::NDS::ConsoleType),
+/// or -1 if no console has been created.
+extern "C" int32_t melondsds_get_console_type() {
+    using namespace MelonDsDs;
+    const melonDS::NDS* console = Core.GetConsole();
+
+    if (!console)
+        return -1;
+
+    return console->ConsoleType;
+}
+
+/// \return \c true if \c gameCode is shaped like a real NDS game code.
+/// The core uses this to tell homebrew apart from a retail release.
+/// \param gameCode A NUL-terminated string,
+/// so that the tests can exercise the length check.
+extern "C" bool melondsds_is_valid_game_code(const char* gameCode) {
+    using namespace MelonDsDs;
+
+    return gameCode && IsValidGameCode(std::string_view(gameCode));
+}
+
+/// \return \c true if a cartridge is inserted into the emulated console's Slot-1.
+/// A title installed onto the DSi's NAND isn't in the cart slot,
+/// so this distinguishes the two ways of running DSi content.
+extern "C" bool melondsds_nds_cart_inserted() {
+    using namespace MelonDsDs;
+    const melonDS::NDS* console = Core.GetConsole();
+
+    return console && console->GetNDSCart() != nullptr;
 }
 
 extern "C" retro_proc_address_t MelonDsDs::GetRetroProcAddress(const char* sym) noexcept {
@@ -294,6 +406,9 @@ extern "C" retro_proc_address_t MelonDsDs::GetRetroProcAddress(const char* sym) 
     if (string_is_equal(sym, "melondsds_is_software_renderer"))
         return reinterpret_cast<retro_proc_address_t>(melondsds_is_software_renderer);
 
+    if (string_is_equal(sym, "melondsds_is_compute_renderer"))
+        return reinterpret_cast<retro_proc_address_t>(melondsds_is_compute_renderer);
+
     if (string_is_equal(sym, "melondsds_num_cheats"))
         return reinterpret_cast<retro_proc_address_t>(melondsds_num_cheats);
 
@@ -303,8 +418,32 @@ extern "C" retro_proc_address_t MelonDsDs::GetRetroProcAddress(const char* sym) 
     if (string_is_equal(sym, "melondsds_get_solar_sensor_level"))
         return reinterpret_cast<retro_proc_address_t>(melondsds_get_solar_sensor_level);
 
+    if (string_is_equal(sym, "melondsds_get_rumble_level"))
+        return reinterpret_cast<retro_proc_address_t>(melondsds_get_rumble_level);
+
+    if (string_is_equal(sym, "melondsds_get_rumble_edges"))
+        return reinterpret_cast<retro_proc_address_t>(melondsds_get_rumble_edges);
+
+    if (string_is_equal(sym, "melondsds_rumble_envelope_window"))
+        return reinterpret_cast<retro_proc_address_t>(melondsds_rumble_envelope_window);
+
+    if (string_is_equal(sym, "melondsds_rumble_filter"))
+        return reinterpret_cast<retro_proc_address_t>(melondsds_rumble_filter);
+
+    if (string_is_equal(sym, "melondsds_read_sub_bg_vram"))
+        return reinterpret_cast<retro_proc_address_t>(melondsds_read_sub_bg_vram);
+
     if (string_is_equal(sym, "melondsds_get_controller_port_device"))
         return reinterpret_cast<retro_proc_address_t>(melondsds_get_controller_port_device);
+
+    if (string_is_equal(sym, "melondsds_get_console_type"))
+        return reinterpret_cast<retro_proc_address_t>(melondsds_get_console_type);
+
+    if (string_is_equal(sym, "melondsds_is_valid_game_code"))
+        return reinterpret_cast<retro_proc_address_t>(melondsds_is_valid_game_code);
+
+    if (string_is_equal(sym, "melondsds_nds_cart_inserted"))
+        return reinterpret_cast<retro_proc_address_t>(melondsds_nds_cart_inserted);
 
     return nullptr;
 }

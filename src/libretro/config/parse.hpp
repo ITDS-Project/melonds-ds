@@ -95,6 +95,7 @@ namespace MelonDsDs {
     constexpr std::optional<MelonDsDs::RenderMode> ParseRenderMode(std::string_view value) noexcept {
         if (value == config::values::SOFTWARE) return MelonDsDs::RenderMode::Software;
         if (value == config::values::OPENGL) return MelonDsDs::RenderMode::OpenGl;
+        if (value == config::values::COMPUTE) return MelonDsDs::RenderMode::Compute;
         return std::nullopt;
     }
 
@@ -106,9 +107,10 @@ namespace MelonDsDs {
         return std::nullopt;
     }
 
-    constexpr std::optional<MelonDsDs::ConsoleType> ParseConsoleType(std::string_view value) noexcept {
-        if (value == config::values::DS) return MelonDsDs::ConsoleType::DS;
-        if (value == config::values::DSI) return MelonDsDs::ConsoleType::DSi;
+    constexpr std::optional<MelonDsDs::ConsoleMode> ParseConsoleMode(std::string_view value) noexcept {
+        if (value == config::values::AUTO) return MelonDsDs::ConsoleMode::Auto;
+        if (value == config::values::DS) return MelonDsDs::ConsoleMode::DS;
+        if (value == config::values::DSI) return MelonDsDs::ConsoleMode::DSi;
         return std::nullopt;
     }
 
@@ -119,6 +121,8 @@ namespace MelonDsDs {
         if (value == config::values::system::SOLAR_SENSOR_1) return MelonDsDs::Slot2Device::SolarSensorBoktai1;
         if (value == config::values::system::SOLAR_SENSOR_2) return MelonDsDs::Slot2Device::SolarSensorBoktai2;
         if (value == config::values::system::SOLAR_SENSOR_3) return MelonDsDs::Slot2Device::SolarSensorBoktai3;
+        if (value == config::values::system::MOTION_PAK_HOMEBREW) return MelonDsDs::Slot2Device::MotionPakHomebrew;
+        if (value == config::values::system::MOTION_PAK_RETAIL) return MelonDsDs::Slot2Device::MotionPakRetail;
         return std::nullopt;
     }
 

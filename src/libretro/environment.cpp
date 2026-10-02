@@ -566,6 +566,20 @@ bool retro::set_system_av_info(const retro_system_av_info& av_info) noexcept {
     return retro::environment(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, (void*)&av_info);
 }
 
+bool retro::set_memory_maps(const retro_memory_map& map) noexcept {
+    ZoneScopedN(TracyFunction);
+    return retro::environment(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, (void*)&map);
+}
+
+bool retro::set_memory_maps(std::span<const retro_memory_descriptor> descriptors) noexcept {
+    ZoneScopedN(TracyFunction);
+    retro_memory_map map;
+    map.descriptors = descriptors.data();
+    map.num_descriptors = static_cast<unsigned>(descriptors.size());
+
+    return retro::set_memory_maps(map);
+}
+
 optional<string_view> retro::username() noexcept {
     ZoneScopedN(TracyFunction);
     const char* username = nullptr;
@@ -714,9 +728,12 @@ bool retro::set_rumble_state(unsigned port, uint16_t strength) noexcept {
     if (!_rumble.set_rumble_state)
         return false;
 
-    return
-        _rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, strength) &&
-        _rumble.set_rumble_state(port, RETRO_RUMBLE_WEAK, strength);
+    // Both motors must be set even if the frontend rejects one of them,
+    // so don't let && short-circuit the second call.
+    bool strong = _rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, strength);
+    bool weak = _rumble.set_rumble_state(port, RETRO_RUMBLE_WEAK, strength);
+
+    return strong && weak;
 }
 
 bool retro::set_sensor_state(unsigned port, retro_sensor_action action, unsigned rate) noexcept {

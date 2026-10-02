@@ -171,11 +171,11 @@ static void MelonDsDs::config::ParseSystemOptions(CoreConfig& config) noexcept {
 
     // All of these options take effect when a game starts, so there's no need to update them mid-game
 
-    if (optional<MelonDsDs::ConsoleType> type = ParseConsoleType(get_variable(CONSOLE_MODE))) {
-        config.SetConsoleType(*type);
+    if (optional<MelonDsDs::ConsoleMode> mode = ParseConsoleMode(get_variable(CONSOLE_MODE))) {
+        config.SetConsoleMode(*mode);
     } else {
-        retro::warn("Failed to get value for {}; defaulting to {}", CONSOLE_MODE, values::DS);
-        config.SetConsoleType(ConsoleType::DS);
+        retro::warn("Failed to get value for {}; defaulting to {}", CONSOLE_MODE, values::AUTO);
+        config.SetConsoleMode(ConsoleMode::Auto);
     }
 
     if (optional<MelonDsDs::Slot2Device> type = ParseSlot2Device(get_variable(SLOT2_DEVICE))) {
@@ -197,6 +197,20 @@ static void MelonDsDs::config::ParseSystemOptions(CoreConfig& config) noexcept {
     } else {
         retro::warn("Failed to get value for {}; defaulting to {}", SYSFILE_MODE, values::BUILT_IN);
         config.SetSysfileMode(SysfileMode::BuiltIn);
+    }
+
+    if (optional<uint16_t> value = ParseIntegerInList<uint16_t>(get_variable(RUMBLE_INTENSITY), RUMBLE_INTENSITY_VALUES)) {
+        config.SetRumbleIntensity(*value);
+    } else {
+        retro::warn("Failed to get value for {}; defaulting to full strength", RUMBLE_INTENSITY);
+        config.SetRumbleIntensity(UINT16_MAX);
+    }
+
+    if (optional<MelonDsDs::RumbleMotorType> value = ParseRumbleMotorType(get_variable(RUMBLE_TYPE))) {
+        config.SetRumbleMotorType(*value);
+    } else {
+        retro::warn("Failed to get value for {}; defaulting to {}", RUMBLE_TYPE, values::BOTH);
+        config.SetRumbleMotorType(RumbleMotorType::Both);
     }
 
     if (optional<bool> value = ParseBoolean(get_variable(SOLAR_SENSOR_HOST_SENSOR))) {
@@ -307,6 +321,14 @@ void MelonDsDs::config::ParseTimeOptions(CoreConfig& config) noexcept {
     else {
         retro::warn("Failed to get value for {}; defaulting to {}", definitions::AbsoluteMinute.key, 0);
         config.SetAbsoluteStartMinute(hh_mm_ss(minutes(0)));
+    }
+
+    if (optional<unsigned> value = ParseIntegerInRange(get_variable(definitions::AbsoluteSecond.key), 0, 59)) {
+        config.SetAbsoluteStartSecond(hh_mm_ss(seconds(*value)));
+    }
+    else {
+        retro::warn("Failed to get value for {}; defaulting to {}", definitions::AbsoluteSecond.key, 0);
+        config.SetAbsoluteStartSecond(hh_mm_ss(seconds(0)));
     }
 }
 
@@ -520,8 +542,8 @@ static void MelonDsDs::config::ParseDsiStorageOptions(CoreConfig& config) noexce
     if (string_view value = get_variable(storage::DSI_NAND_PATH); !value.empty()) {
         config.SetDsiNandPath(value);
     } else {
-        retro::warn("Failed to get value for {}", storage::DSI_NAND_PATH);
-        config.SetDsiNandPath(string_view(values::NOT_FOUND));
+        retro::warn("Failed to get value for {}; defaulting to {}", storage::DSI_NAND_PATH, values::DSI_NAND_AUTO);
+        config.SetDsiNandPath(string_view(values::DSI_NAND_AUTO));
     }
 
     if (string_view value = get_variable(system::FIRMWARE_PATH); !value.empty()) {
@@ -745,6 +767,20 @@ static void MelonDsDs::config::ParseScreenOptions(CoreConfig& config) noexcept {
         config.SetScreenGap(0);
     }
 
+    if (optional<unsigned> value = ParseIntegerInRange<unsigned>(get_variable(SECONDARY_SCREEN_SCALE), 50, 100)) {
+        config.SetSecondaryScreenScale(*value);
+    } else {
+        retro::warn("Failed to get value for {}; defaulting to 100", SECONDARY_SCREEN_SCALE);
+        config.SetSecondaryScreenScale(100);
+    }
+
+    if (optional<ScreenFilter> value = ParseScreenFilter(get_variable(SECONDARY_SCREEN_FILTERING))) {
+        config.SetSecondaryScreenFilter(*value);
+    } else {
+        retro::warn("Failed to get value for {}; defaulting to {}", SECONDARY_SCREEN_FILTERING, values::NEAREST);
+        config.SetSecondaryScreenFilter(ScreenFilter::Nearest);
+    }
+
     if (optional<unsigned> value = ParseIntegerInList<unsigned>(get_variable(CURSOR_TIMEOUT), CURSOR_TIMEOUTS)) {
         config.SetCursorTimeout(*value);
     } else {
@@ -870,6 +906,15 @@ static void MelonDsDs::config::ParseVideoOptions(CoreConfig& config) noexcept {
         retro::warn("Failed to get value for {}; defaulting to {}", OPENGL_BETTER_POLYGONS, values::DISABLED);
         config.SetBetterPolygonSplitting(false);
     }
+
+#ifdef HAVE_COMPUTE_RENDERER
+    if (optional<bool> value = ParseBoolean(get_variable(COMPUTE_HIRES_COORDINATES))) {
+        config.SetHiresCoordinates(*value);
+    } else {
+        retro::warn("Failed to get value for {}; defaulting to {}", COMPUTE_HIRES_COORDINATES, values::ENABLED);
+        config.SetHiresCoordinates(true);
+    }
+#endif
 #endif
 }
 
@@ -938,7 +983,7 @@ struct AdapterOption {
 
 // If I make an option depend on the game (e.g. different defaults for different games),
 // then I can have set_core_option accept a NDSHeader
-bool MelonDsDs::RegisterCoreOptions() noexcept {
+bool MelonDsDs::RegisterCoreOptions(CoreConfig& config) noexcept {
     ZoneScopedN(TracyFunction);
     using namespace MelonDsDs::config;
 
@@ -988,18 +1033,27 @@ bool MelonDsDs::RegisterCoreOptions() noexcept {
 
         retro_assert(dsiNandPathOption != definitions.end());
 
-        memset(dsiNandPathOption->values, 0, sizeof(dsiNandPathOption->values));
-        int length = std::min((int)dsiNandPaths.size(), (int)RETRO_NUM_CORE_OPTION_VALUES_MAX - 1);
+        constexpr int kReservedSlots = 1; // [0] = "/auto"
+        memset(dsiNandPathOption->values + kReservedSlots, 0, sizeof(retro_core_option_value) * (RETRO_NUM_CORE_OPTION_VALUES_MAX - kReservedSlots));
+
+        std::vector<std::string> discoveredPaths;
+        discoveredPaths.reserve(dsiNandPaths.size());
+
+        const int maxAppendable = (int)RETRO_NUM_CORE_OPTION_VALUES_MAX - 1 - kReservedSlots;
+        const int length = std::min((int)dsiNandPaths.size(), maxAppendable);
         for (int i = 0; i < length; ++i) {
             string_view path = dsiNandPaths[i];
             path.remove_prefix(sysdir->size() + 1);
             retro::debug("Found a DSi NAND image at \"{}\", presenting it in the options as \"{}\"", dsiNandPaths[i], path);
             retro_assert(!path_is_absolute(path.data()));
-            dsiNandPathOption->values[i].value = path.data();
-            dsiNandPathOption->values[i].label = nullptr;
+            dsiNandPathOption->values[i + kReservedSlots].value = path.data();
+            dsiNandPathOption->values[i + kReservedSlots].label = nullptr;
+
+            discoveredPaths.emplace_back(path);
         }
 
-        dsiNandPathOption->default_value = dsiNandPathOption->values[0].value;
+        dsiNandPathOption->values[length + kReservedSlots] = { nullptr, nullptr };
+        config.SetDiscoveredDsiNandPaths(std::move(discoveredPaths));
     }
 
     if (!firmware.empty()) {
