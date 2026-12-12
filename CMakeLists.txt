@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.19)
 
 cmake_policy(VERSION 3.19)
+
+# Allow dependencies with old cmake_minimum_required (e.g. yamc) to configure on CMake 4.x
+if (CMAKE_VERSION VERSION_GREATER_EQUAL "4.0")
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
 message(STATUS "Using CMake ${CMAKE_VERSION} from ${CMAKE_COMMAND}" )
 if (CMAKE_MESSAGE_LOG_LEVEL)
     message(STATUS "Message log level is set to ${CMAKE_MESSAGE_LOG_LEVEL}")
@@ -49,8 +54,13 @@ else()
     set(DEFAULT_ENABLE_JIT ON)
 endif ()
 option(ENABLE_JIT "Enable JIT support. Not supported on all platforms." ${DEFAULT_ENABLE_JIT})
+# melonDS temporarily disables its JIT on x86_64 macOS (melonDS-emu/melonDS@99d29008)
+# over melonDS-emu/melonDS#2292, which only triggers via fastmem — and fastmem is
+# already hard-disabled on Apple by ARMJIT_Memory::IsFastMemSupported().
+# Defining ENABLE_JIT_ISSET makes cmake_dependent_option honor our value verbatim.
+set(ENABLE_JIT_ISSET "${ENABLE_JIT}")
 
-if (ANDROID OR IOS OR APPLE)
+if (ANDROID OR IOS)
     message(STATUS "OpenGL is disabled by default on this platform.")
     set(DEFAULT_ENABLE_OPENGL OFF)
 else ()
@@ -70,6 +80,16 @@ set_property(CACHE OPENGL_PROFILE PROPERTY STRINGS OpenGL OpenGLES2 OpenGLES3)
 if (ENABLE_OPENGL AND (NOT OPENGL_PROFILE STREQUAL "OpenGL"))
     message(FATAL_ERROR "melonDS does not support OpenGL ES yet")
 endif()
+
+if (APPLE)
+    # Apple's OpenGL stops at 4.1, but melonDS's compute renderer needs 4.3
+    # (its shaders are "#version 430 core").
+    # Turn this on if a translation layer ever provides OpenGL 4.3 on Apple platforms.
+    set(DEFAULT_ENABLE_COMPUTE_RENDERER OFF)
+else ()
+    set(DEFAULT_ENABLE_COMPUTE_RENDERER ON)
+endif ()
+option(ENABLE_COMPUTE_RENDERER "Offer melonDS's compute-shader 3D renderer as a render mode. Needs OpenGL 4.3." ${DEFAULT_ENABLE_COMPUTE_RENDERER})
 
 if (ANDROID)
     if (NOT ANDROID_PLATFORM)

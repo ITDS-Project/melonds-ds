@@ -82,6 +82,18 @@ MelonDsDs::encrypted_rom_exception::encrypted_rom_exception() noexcept : bios_ex
 }
 
 
+MelonDsDs::wrong_console_mode_exception::wrong_console_mode_exception(MelonDsDs::ConsoleMode requested) noexcept
+    : config_exception(
+    fmt::format(
+        "The loaded game requires a DSi, "
+        "but the Console Mode core option is set to {}.",
+        requested
+    ),
+    "This game only runs on a Nintendo DSi. "
+    "Set the Console Mode core option to Auto or DSi, then restart the core."
+) {
+}
+
 MelonDsDs::dsi_region_mismatch_exception::dsi_region_mismatch_exception(
     string_view nandName,
     melonDS::DSi_NAND::ConsoleRegion nandRegion,
@@ -153,6 +165,17 @@ MelonDsDs::dsi_no_nand_found_exception::dsi_no_nand_found_exception() noexcept
     "Place your NAND file in your frontend's system folder (any name works), then restart the core. "
     "If you have multiple NAND files, you can choose one in the core options. "
     "If you want to play a regular DS game, try disabling DSi mode in the core options."
+) {
+
+}
+
+MelonDsDs::dsi_no_compatible_nand_exception::dsi_no_compatible_nand_exception(melonDS::RegionMask gameRegionMask) noexcept
+    : bios_exception(
+        fmt::format("No DSi NAND image with a region compatible with the loaded DSiWare ROM (region mask 0x{:08x}) was found.",
+            static_cast<uint32_t>(gameRegionMask)),
+        "Auto-selection couldn't find a DSi NAND whose region matches this DSiWare title. "
+        "Please add a NAND image for the appropriate region to your system directory, "
+        "or pick one explicitly in the core options."
 ) {
 
 }

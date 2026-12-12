@@ -102,6 +102,8 @@ namespace MelonDsDs::config {
         static constexpr const char *const HYBRID_SMALL_SCREEN = "melonds_hybrid_small_screen";
         static constexpr const char *const NUMBER_OF_SCREEN_LAYOUTS = "melonds_number_of_screen_layouts";
         static constexpr const char *const SCREEN_GAP = "melonds_screen_gap";
+        static constexpr const char* const SECONDARY_SCREEN_SCALE = "melonds_secondary_screen_scale";
+        static constexpr const char* const SECONDARY_SCREEN_FILTERING = "melonds_secondary_screen_filtering";
         static constexpr const char *const SCREEN_LAYOUT1 = "melonds_screen_layout1";
         static constexpr const char *const SCREEN_LAYOUT2 = "melonds_screen_layout2";
         static constexpr const char *const SCREEN_LAYOUT3 = "melonds_screen_layout3";
@@ -168,12 +170,13 @@ namespace MelonDsDs::config {
         static constexpr const char *const ABSOLUTE_DAY = "melonds_start_time_absolute_day";
         static constexpr const char *const ABSOLUTE_HOUR = "melonds_start_time_absolute_hour";
         static constexpr const char *const ABSOLUTE_MINUTE = "melonds_start_time_absolute_minute";
+        static constexpr const char *const ABSOLUTE_SECOND = "melonds_start_time_absolute_second";
     }
 
     namespace video {
-        constexpr unsigned INITIAL_MAX_OPENGL_SCALE = 4;
         constexpr unsigned MAX_OPENGL_SCALE = 8;
         static constexpr const char *const CATEGORY = "video";
+        static constexpr const char *const COMPUTE_HIRES_COORDINATES = "melonds_compute_hires_coordinates";
         static constexpr const char *const OPENGL_BETTER_POLYGONS = "melonds_opengl_better_polygons";
         static constexpr const char *const OPENGL_FILTERING = "melonds_opengl_filtering";
         static constexpr const char *const OPENGL_RESOLUTION = "melonds_opengl_resolution";
@@ -188,6 +191,8 @@ namespace MelonDsDs::config {
             static constexpr const char *const DEFAULT_USERNAME = "melonDS DS";
         }
         namespace system {
+            static constexpr const char *const MOTION_PAK_HOMEBREW = "motion-pak-homebrew";
+            static constexpr const char *const MOTION_PAK_RETAIL = "motion-pak-retail";
             static constexpr const char *const SOLAR_SENSOR_1 = "solar1";
             static constexpr const char *const SOLAR_SENSOR_2 = "solar2";
             static constexpr const char *const SOLAR_SENSOR_3 = "solar3";
@@ -203,6 +208,7 @@ namespace MelonDsDs::config {
         static constexpr const char *const ABSOLUTE_TIME = "absolute";
         static constexpr const char *const ALWAYS = "always";
         static constexpr const char *const AUTO = "auto";
+        static constexpr const char* const DSI_NAND_AUTO = "/auto";
         static constexpr const char *const BLOW = "blow";
         static constexpr const char *const BOTTOM_TOP = "bottom-top";
         static constexpr const char *const BOTH = "both";
@@ -214,6 +220,7 @@ namespace MelonDsDs::config {
         static constexpr const char *const DEDICATED = "dedicated";
         static constexpr const char *const DEFAULT = "default";
         static constexpr const char *const DIRECT = "direct";
+        static constexpr const char *const COMPUTE = "compute";
         static constexpr const char *const DISABLED = "disabled";
         static constexpr const char *const DS = "ds";
         static constexpr const char *const DSI = "dsi";

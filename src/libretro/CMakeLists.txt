@@ -9,6 +9,15 @@ else ()
     set(LIBRARY_TYPE MODULE)
 endif ()
 
+# Mirror melonDS's LTO settings so our objects and melonDS's are both bitcode.
+# (Mixed LTO/non-LTO breaks emulated-TLS symbols like NDS::Current on Android/MinGW.)
+if (ENABLE_LTO_RELEASE)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+endif ()
+if (ENABLE_LTO)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif ()
+
 add_library(melondsds_libretro ${LIBRARY_TYPE}
     buffer.cpp
     buffer.hpp
@@ -57,6 +66,8 @@ add_library(melondsds_libretro ${LIBRARY_TYPE}
     input/input.hpp
     input/joypad.cpp
     input/joypad.hpp
+    input/motion.cpp
+    input/motion.hpp
     input/pointer.cpp
     input/pointer.hpp
     input/rumble.cpp
@@ -75,8 +86,10 @@ add_library(melondsds_libretro ${LIBRARY_TYPE}
     net/net.hpp
     net/mp.cpp
     net/mp.hpp
+    platform/aac.cpp
     platform/file.cpp
     platform/lan.cpp
+    platform/mic.cpp
     platform/mp.cpp
     platform/mutex.cpp
     platform/platform.cpp
@@ -97,6 +110,8 @@ add_library(melondsds_libretro ${LIBRARY_TYPE}
     retro/info.hpp
     retro/microphone.cpp
     retro/microphone.hpp
+    retro/resampler.cpp
+    retro/resampler.hpp
     retro/scaler.cpp
     retro/scaler.hpp
     retro/task_queue.cpp
@@ -119,14 +134,14 @@ add_library(melondsds_libretro ${LIBRARY_TYPE}
 )
 
 target_include_directories(melondsds_libretro SYSTEM PUBLIC
+    fmt::fmt
     "${libretro-common_SOURCE_DIR}/include"
     "${melonDS_SOURCE_DIR}/src"
-    "${glm_SOURCE_DIR}"
-    "${pntr_SOURCE_DIR}"
-    "${fmt_SOURCE_DIR}/include"
+    glm::glm
+    pntr
     "${yamc_SOURCE_DIR}/include"
-    "${span-lite_SOURCE_DIR}/include"
-    "${date_SOURCE_DIR}/include"
+    nonstd::span-lite
+    date
     )
 
 target_include_directories(melondsds_libretro PRIVATE "${CMAKE_SOURCE_DIR}/src/libretro")
@@ -209,10 +224,10 @@ if (HAVE_OPENGL OR HAVE_OPENGLES)
 endif()
 
 if (HAVE_OPENGL)
-    if (APPLE)
-        set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-framework,OpenGL")
-    endif ()
-    target_link_libraries(melondsds_libretro PUBLIC OpenGL::GL)
+    # OpenGL is deliberately not linked;
+    # every OpenGL function (even the ancient 1.0/1.1 ones)
+    # is loaded at runtime through the frontend's get_proc_address.
+    # See PlatformOGLPrivate.h for details.
     target_include_directories(melondsds_libretro SYSTEM PUBLIC "${OPENGL_INCLUDE_DIR}")
 elseif (HAVE_OPENGLES1)
     target_link_libraries(melondsds_libretro PUBLIC OpenGLES::OpenGLESv1)
@@ -231,14 +246,20 @@ elseif (HAVE_OPENGLES32)
     target_include_directories(melondsds_libretro SYSTEM PUBLIC "${OpenGLES_V32_INCLUDE_DIR}")
 endif ()
 
-if (ENABLE_JIT)
-    target_compile_definitions(melondsds_libretro PUBLIC JIT_ENABLED HAVE_JIT ENABLE_JIT)
+get_target_property(MELONDS_CORE_INTERFACE_DEFINITIONS core INTERFACE_COMPILE_DEFINITIONS)
+if (JIT_ENABLED IN_LIST MELONDS_CORE_INTERFACE_DEFINITIONS)
+    # JIT_ENABLED itself comes from melonDS's `core` target; defining it here too
+    # would let the two disagree and change melonDS::NDS's layout underneath us.
+    target_compile_definitions(melondsds_libretro PUBLIC HAVE_JIT ENABLE_JIT)
 
     if (NOT APPLE)
         target_compile_definitions(melondsds_libretro PUBLIC HAVE_JIT_FASTMEM)
         # melonDS doesn't support FastMem on macOS
     endif ()
+elseif (ENABLE_JIT)
+    message(FATAL_ERROR "ENABLE_JIT is ON, but melonDS's `core` target was built without JIT_ENABLED.")
 endif ()
+
 
 # libretro cores do not start with "lib"
 set_target_properties(melondsds_libretro PROPERTIES PREFIX "")
@@ -280,7 +301,14 @@ target_compile_definitions(melondsds_libretro PUBLIC
 target_compile_definitions(melondsds_libretro PUBLIC MELONDS_GL_HEADER="PlatformOGLPrivate.h")
 target_compile_definitions(core PUBLIC MELONDS_GL_HEADER="PlatformOGLPrivate.h")
 
-target_link_libraries(melondsds_libretro PUBLIC libretro-common core libretro-assets glm::glm pntr fmt::fmt date)
+if (WIN32)
+    # melonDS used to set these on its own "core" target with PUBLIC visibility,
+    # but it now uses add_definitions in its top-level CMakeLists.txt instead;
+    # that doesn't propagate to us, since we're the parent project.
+    target_compile_definitions(melondsds_libretro PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
+endif ()
+
+target_link_libraries(melondsds_libretro PUBLIC libretro-common core libretro-assets glm::glm pntr fmt::fmt date nonstd::span-lite)
 
 if (HAVE_NETWORKING)
     target_compile_definitions(melondsds_libretro PUBLIC BUILDING_LIBSLIRP)

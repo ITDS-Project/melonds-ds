@@ -35,6 +35,10 @@
 #include <string/stdstring.h>
 
 #include "config.hpp"
+// Spelled out because an unqualified "constants.hpp" resolves to the one
+// next to this file, which is not the one that defines SAMPLE_RATE.
+#include "config/constants.hpp"
+#include "../constants.hpp"
 #include "environment.hpp"
 #include "exceptions.hpp"
 #include "format.hpp"
@@ -129,6 +133,128 @@ namespace MelonDsDs {
     }
 }
 
+namespace {
+    std::optional<melonDS::DSi_NAND::ConsoleRegion> ReadDsiNandRegion(
+        const std::string& absolutePath,
+        const uint8_t* es_keyY,
+        const MelonDsDs::CoreConfig& config) noexcept
+    {
+        using namespace melonDS;
+        using namespace melonDS::DSi_NAND;
+
+        if (auto cached = config.GetCachedNandRegion(absolutePath)) {
+            return static_cast<ConsoleRegion>(*cached);
+        }
+
+        Platform::FileHandle* file = Platform::OpenLocalFile(
+            absolutePath, Platform::FileMode::ReadWriteExisting);
+        if (!file) {
+            retro::warn("Auto-NAND: failed to open \"{}\" for region probing", absolutePath);
+            return std::nullopt;
+        }
+
+        NANDImage nand(file, es_keyY);
+        if (!nand) {
+            retro::warn("Auto-NAND: \"{}\" is not a valid NAND image", absolutePath);
+            return std::nullopt;
+        }
+
+        NANDMount mount(nand);
+        if (!mount) {
+            retro::warn("Auto-NAND: failed to mount \"{}\"", absolutePath);
+            return std::nullopt;
+        }
+
+        DSiSerialData serial{};
+        if (!mount.ReadSerialData(serial)) {
+            retro::warn("Auto-NAND: failed to read serial data from \"{}\"", absolutePath);
+            return std::nullopt;
+        }
+
+        config.CacheNandRegion(absolutePath, static_cast<uint32_t>(serial.Region));
+        return serial.Region;
+    }
+
+    std::optional<std::string> SelectDsiNandForRom(
+        const MelonDsDs::CoreConfig& config,
+        const melonDS::NDSHeader& header,
+        const uint8_t* es_keyY) noexcept
+    {
+        for (const std::string& relPath : config.DiscoveredDsiNandPaths()) {
+            std::optional<std::string> abs = retro::get_system_path(relPath);
+            if (!abs) continue;
+
+            std::optional<melonDS::DSi_NAND::ConsoleRegion> region =
+                ReadDsiNandRegion(*abs, es_keyY, config);
+            if (!region) continue;
+
+            uint32_t consoleRegionMask = (1u << static_cast<int>(*region));
+            if (consoleRegionMask & static_cast<uint32_t>(header.DSiRegionMask)) {
+                retro::info("Auto-selected DSi NAND \"{}\" (region {}) for DSiWare ROM with region mask 0x{:08x}", relPath, *region, static_cast<uint32_t>(header.DSiRegionMask));
+                return relPath;
+            }
+        }
+        return std::nullopt;
+    }
+}
+
+// Spot checks against real game codes,
+// so that a typo in GAME_CODE_CHARS is a compile error
+// instead of a mystery at load time.
+static_assert(MelonDsDs::IsValidGameCode("KGUV")); // Flipnote Studio
+static_assert(MelonDsDs::IsValidGameCode("KS3E")); // Shantae: Risky's Revenge
+static_assert(MelonDsDs::IsValidGameCode("HGMA")); // GodMode9i's DSi build
+static_assert(!MelonDsDs::IsValidGameCode("####")); // What ndstool writes by default
+static_assert(!MelonDsDs::IsValidGameCode(""));
+static_assert(!MelonDsDs::IsValidGameCode(string_view("\0\0\0\0", 4)));
+static_assert(!MelonDsDs::IsValidGameCode("ASM")); // Too short
+static_assert(!MelonDsDs::IsValidGameCode("ASMEE")); // Too long
+static_assert(!MelonDsDs::IsValidGameCode("asme")); // Lowercase codes aren't assigned
+static_assert(!MelonDsDs::IsValidGameCode("AS-E")); // Punctuation isn't allowed
+
+bool MelonDsDs::LooksLikeHomebrew(const melonDS::NDSHeader& header) noexcept {
+    // NDSHeader::GameCode is not NUL-terminated,
+    // so its length has to be given explicitly;
+    // otherwise the string_view would run on into the maker code.
+    return header.IsHomebrew()
+        || !IsValidGameCode(string_view(header.GameCode, sizeof(header.GameCode)));
+}
+
+bool MelonDsDs::IsRetailDSiTitle(const melonDS::NDSHeader& header) noexcept {
+    constexpr uint8_t MODCRYPT_APPLIED = 1 << 1;
+
+    return (header.DSiCryptoFlags & MODCRYPT_APPLIED) && !LooksLikeHomebrew(header);
+}
+
+bool MelonDsDs::RequiresNandInstall(const melonDS::NDSHeader& header) noexcept {
+    // Homebrew tools stamp DSi-capable ROMs with the DSiWare title ID,
+    // but Nintendo publishes no title metadata for such a title,
+    // so it can't be installed onto the NAND at all.
+    // A retail release is modcrypted; homebrew and devkit builds aren't.
+    // See https://github.com/JesseTG/melonds-ds/issues/319.
+    return header.IsDSiWare() && IsRetailDSiTitle(header);
+}
+
+bool MelonDsDs::RequiresDSi(const melonDS::NDSHeader& header) noexcept {
+    // A title that lives on the NAND needs the console that has one,
+    // whichever DSi unit code it declares.
+    // Everything else is decided by the unit code alone:
+    // 03h is DSi-exclusive, 02h runs on either console.
+    return header.UnitCode == 0x03 || RequiresNandInstall(header);
+}
+
+MelonDsDs::ConsoleType MelonDsDs::ResolveConsoleType(ConsoleMode mode, const melonDS::NDSHeader* header) noexcept {
+    switch (mode) {
+        case ConsoleMode::DS:
+            return ConsoleType::DS;
+        case ConsoleMode::DSi:
+            return ConsoleType::DSi;
+        case ConsoleMode::Auto:
+        default:
+            return (header && RequiresDSi(*header)) ? ConsoleType::DSi : ConsoleType::DS;
+    }
+}
+
 std::unique_ptr<melonDS::NDS> MelonDsDs::CreateConsole(
     CoreState& state,
     const CoreConfig& config,
@@ -137,15 +263,28 @@ std::unique_ptr<melonDS::NDS> MelonDsDs::CreateConsole(
     const retro::GameInfo* gbaSaveInfo
 ) {
     ZoneScopedN(TracyFunction);
-    ConsoleType type = config.ConsoleType();
-    const melonDS::NDSHeader* header = ndsInfo
+    // The header is only trustworthy if the whole of it was actually loaded;
+    // IsDSiWare reads fields near the end of it.
+    const melonDS::NDSHeader* header = (ndsInfo && ndsInfo->GetData().size() >= sizeof(melonDS::NDSHeader))
         ? reinterpret_cast<const melonDS::NDSHeader*>(ndsInfo->GetData().data())
         : nullptr;
 
-    if (header && header->IsDSiWare()) {
-        // If we're loading a DSiWare game...
-        type = ConsoleType::DSi;
-        retro::warn("Forcing DSi mode for DSiWare game");
+    // config.ConsoleMode() is what the player asked for;
+    // from here on, Console->ConsoleType is what they got.
+    ConsoleType type = ResolveConsoleType(config.ConsoleMode(), header);
+
+    if (type == ConsoleType::DS && header && RequiresDSi(*header)) {
+        // If the player forced DS mode for a game that needs a DSi...
+        if (IsRetailDSiTitle(*header)) {
+            // ...and it's a retail game, then it definitely won't work.
+            throw wrong_console_mode_exception(config.ConsoleMode());
+        }
+
+        // Homebrew is a different story;
+        // a DSi-only homebrew ROM will often run on a DS anyway,
+        // and the player is entitled to find out.
+        // See https://github.com/JesseTG/melonds-ds/issues/319.
+        retro::info("Running DSi-mode homebrew on a DS, as requested");
     }
 
     if (type == ConsoleType::DSi) {
@@ -265,8 +404,8 @@ static MelonDsDs::NDSArgs MelonDsDs::GetNdsArgs(
         retro::debug("Installed native ARM7 and ARM9 NDS BIOS images");
     }
     else {
-        ndsargs.args.ARM9BIOS = std::make_unique<melonDS::ARM9BIOSImage>(melonDS::bios_arm9_bin);
-        ndsargs.args.ARM7BIOS = std::make_unique<melonDS::ARM7BIOSImage>(melonDS::bios_arm7_bin);
+        ndsargs.args.ARM9BIOS = std::make_unique<melonDS::ARM9BIOSImage>(melonDS::FreeBIOSGetNtrArm9());
+        ndsargs.args.ARM7BIOS = std::make_unique<melonDS::ARM7BIOSImage>(melonDS::FreeBIOSGetNtrArm7());
         retro::debug("Installed built-in ARM7 and ARM9 NDS BIOS images");
     }
 
@@ -327,6 +466,14 @@ static MelonDsDs::NDSArgs MelonDsDs::GetNdsArgs(
                 }
                 retro::debug("Installed built-in Boktai 3 stub for the solar sensor");
                 break;
+            case Slot2Device::MotionPakHomebrew:
+                ndsargs.gbaCart = std::make_unique<melonDS::GBACart::CartMotionPakHomebrew>(&state);
+                retro::debug("Installed built-in DS Motion Pak (homebrew)");
+                break;
+            case Slot2Device::MotionPakRetail:
+                ndsargs.gbaCart = std::make_unique<melonDS::GBACart::CartMotionPakRetail>(&state);
+                retro::debug("Installed built-in DS Motion Pack (retail)");
+                break;
             default:
                 break;
         }
@@ -341,7 +488,9 @@ static MelonDsDs::DSiArgs MelonDsDs::GetDSiArgs(const CoreConfig& config, const 
     using namespace MelonDsDs::config::firmware;
 
     string_view nandName = config.DsiNandPath();
-    if (nandName == config::values::NOT_FOUND) {
+    const bool isAutoNand = (nandName == config::values::DSI_NAND_AUTO);
+
+    if ((isAutoNand && config.DiscoveredDsiNandPaths().empty()) || (!isAutoNand && nandName == config::values::NOT_FOUND)) {
         throw dsi_no_nand_found_exception();
     }
 
@@ -349,7 +498,21 @@ static MelonDsDs::DSiArgs MelonDsDs::GetDSiArgs(const CoreConfig& config, const 
         throw dsi_no_firmware_found_exception();
     }
 
-    // DSi mode requires all native BIOS files
+    // DSi mode typically requires all native BIOS files.
+    //
+    // TODO: Consider falling back to melonDS's built-in DSi BIOS
+    //  (melonDS::FreeBIOSGetTwlArm7 and melonDS::FreeBIOSGetTwlArm9,
+    //  added upstream in https://github.com/melonDS-emu/melonDS/pull/2523).
+    //  That PR ships an open DSi BIOS (a patched FreeBIOS, with no new SWI functions)
+    //  and a generated DSi firmware,
+    //  but there's no stub NAND to go with them;
+    //  melonDS just permits booting without a NAND image at all.
+    //  That's enough for DSi-mode homebrew and for most plain DS games in DSi mode,
+    //  but DSiWare, DSi-exclusive cards, and DSi-enhanced DS games
+    //  all still need a real NAND dump,
+    //  which is most of what players actually use DSi mode for.
+    //  Revisit this once there's a stub NAND,
+    //  or if we decide DSi-mode homebrew is worth supporting without dumps.
     unique_ptr<melonDS::DSiBIOSImage> arm7i = make_unique<melonDS::DSiBIOSImage>();
     if (!LoadBios(config.DsiBios7Path(), BiosType::Arm7i, *arm7i)) {
         throw dsi_missing_bios_exception(BiosType::Arm7i, config.DsiBios7Path());
@@ -379,10 +542,12 @@ static MelonDsDs::DSiArgs MelonDsDs::GetDSiArgs(const CoreConfig& config, const 
         throw firmware_missing_exception(config.DsiFirmwarePath());
     }
 
-    if (firmware->GetHeader().ConsoleType != Firmware::FirmwareConsoleType::DSi) {
-        retro::warn("Expected firmware of type DSi, got {}", firmware->GetHeader().ConsoleType);
-        throw wrong_firmware_type_exception(config.DsiFirmwarePath(), ConsoleType::DSi,
-                                            firmware->GetHeader().ConsoleType);
+    // melonDS declares FirmwareHeader::ConsoleType as a u8,
+    // so we have to name the enum ourselves.
+    auto firmwareConsoleType = static_cast<Firmware::FirmwareConsoleType>(firmware->GetHeader().ConsoleType);
+    if (firmwareConsoleType != Firmware::FirmwareConsoleType::DSi) {
+        retro::warn("Expected firmware of type DSi, got {}", firmwareConsoleType);
+        throw wrong_firmware_type_exception(config.DsiFirmwarePath(), ConsoleType::DSi, firmwareConsoleType);
     }
     // DSi firmware isn't bootable, so we don't need to check for that here.
 
@@ -391,7 +556,29 @@ static MelonDsDs::DSiArgs MelonDsDs::GetDSiArgs(const CoreConfig& config, const 
     // TODO: Customize the NAND first, then use the final value of TWLCFG to patch the firmware
     CustomizeFirmware(config, *firmware);
 
-    optional<string> nandPath = retro::get_system_path(nandName);
+    // The header is only trustworthy if the whole of it was actually loaded;
+    // IsDSiWare reads fields near the end of it.
+    const NDSHeader* header = (ndsInfo && ndsInfo->GetData().size() >= sizeof(NDSHeader))
+        ? reinterpret_cast<const NDSHeader*>(ndsInfo->GetData().data())
+        : nullptr;
+    string effectiveNandName(nandName);
+    if (isAutoNand) {
+        if (header && RequiresNandInstall(*header)) {
+            if (auto picked = SelectDsiNandForRom(config, *header, &(*arm7i)[0x8308])) {
+                effectiveNandName = std::move(*picked);
+            } else {
+                throw dsi_no_compatible_nand_exception(header->DSiRegionMask);
+            }
+        } else {
+            effectiveNandName = config.DiscoveredDsiNandPaths().front();
+            retro::info(
+                "Auto-NAND: nothing will be installed onto the NAND, using first discovered NAND \"{}\"",
+                effectiveNandName
+            );
+        }
+    }
+
+    optional<string> nandPath = retro::get_system_path(effectiveNandName);
     if (!nandPath) {
         throw environment_exception("Failed to get the system directory, which means the NAND image can't be loaded.");
     }
@@ -402,20 +589,34 @@ static MelonDsDs::DSiArgs MelonDsDs::GetDSiArgs(const CoreConfig& config, const 
     { // Scoped to limit the mount's lifetime
         NANDMount mount(nand);
         if (!mount) {
-            throw dsi_nand_corrupted_exception(nandName);
+            throw dsi_nand_corrupted_exception(effectiveNandName);
         }
         retro::debug("Opened and mounted the DSi NAND image file at {}", *nandPath);
 
-        const NDSHeader* header = ndsInfo ? reinterpret_cast<const NDSHeader*>(ndsInfo->GetData().data()) : nullptr;
-        CustomizeNAND(config, mount, header, nandName);
+        CustomizeNAND(config, mount, header, effectiveNandName);
 
-        if (ndsInfo && ndsRom != nullptr && ndsRom->GetHeader().IsDSiWare()) {
-            // If we're trying to play a DSiWare game...
-            InstallDsiware(mount, *ndsInfo); // Temporarily install the game on the NAND
-            ndsRom = nullptr; // Don't want to insert the DSiWare into the cart slot
+        if (ndsInfo && ndsRom != nullptr) {
+            const NDSHeader& cartHeader = ndsRom->GetHeader();
+            if (RequiresNandInstall(cartHeader)) {
+                // If we're trying to play a genuine DSiWare game...
+                InstallDsiware(mount, *ndsInfo); // Temporarily install the game on the NAND
+                ndsRom = nullptr; // Don't want to insert the DSiWare into the cart slot
+            }
+            else if (cartHeader.IsDSiWare()) {
+                // Homebrew tools mark DSi-capable ROMs as DSiWare,
+                // and there's no title metadata to install one with.
+                retro::info(
+                    "\"{}\" carries a DSiWare title ID but isn't modcrypted, "
+                    "so it doesn't look like a retail release; "
+                    "running it from the cart slot instead of installing it onto the NAND",
+                    string_view(cartHeader.GameCode, sizeof(cartHeader.GameCode))
+                );
+            }
         }
     }
 
+    // The DSi-specific fields are named here (rather than initialized positionally)
+    // so that reordering them upstream is a compile error instead of a silent mix-up.
     DSiArgs dsiargs {
         .args = {
             {
@@ -423,10 +624,13 @@ static MelonDsDs::DSiArgs MelonDsDs::GetDSiArgs(const CoreConfig& config, const 
                 .ARM7BIOS = std::move(arm7),
                 .Firmware = std::move(*firmware),
             },
-            std::move(arm9i),
-            std::move(arm7i),
-            std::move(nand),
-            LoadDSiSDCardImage(config),
+            .ARM9iBIOS = std::move(arm9i),
+            .ARM7iBIOS = std::move(arm7i),
+            .NANDImage = std::move(nand),
+            .DSiSDCard = LoadDSiSDCardImage(config),
+            // TODO: Expose melonDS's HLE implementation of the DSi's DSP as a core option
+            //  (see src/libretro/platform/aac.cpp for what that would entail).
+            .DSPHLE = false,
         },
         .ndsCart = std::move(ndsRom),
     };
@@ -440,6 +644,10 @@ static void MelonDsDs::ApplyCommonArgs(const CoreConfig& config, melonDS::NDSArg
     ZoneScopedN(TracyFunction);
     args.Interpolation = config.Interpolation();
     args.BitDepth = config.BitDepth();
+
+    // melonDS resamples the SPU's output to this rate,
+    // so it has to match the sample rate we report in retro_get_system_av_info.
+    args.OutputSampleRate = MelonDsDs::SAMPLE_RATE;
 #ifdef JIT_ENABLED
     if (config.JitEnable()) {
         args.JIT = {
@@ -606,7 +814,7 @@ void MelonDsDs::InstallDsiware(NANDMount& mount, const retro::GameInfo& nds_info
     retro::info("Temporarily installing DSiWare title \"{}\" onto DSi NAND image", path);
     auto data = nds_info.GetData();
     const NDSHeader &header = *reinterpret_cast<const NDSHeader*>(data.data());
-    retro_assert(header.IsDSiWare());
+    retro_assert(RequiresNandInstall(header));
 
     if (mount.TitleExists(header.DSiTitleIDHigh, header.DSiTitleIDLow)) {
         retro::info("Title \"{}\" already exists on loaded NAND; skipping installation, and won't uninstall it later.", path);
@@ -960,7 +1168,9 @@ static optional<Firmware> MelonDsDs::LoadFirmware(const string& firmwarePath) no
     }
 
     melonDS::FirmwareIdentifier id = firmware->GetHeader().Identifier;
-    Firmware::FirmwareConsoleType type = firmware->GetHeader().ConsoleType;
+    // melonDS declares FirmwareHeader::ConsoleType as a u8,
+    // so we have to name the enum ourselves.
+    auto type = static_cast<Firmware::FirmwareConsoleType>(firmware->GetHeader().ConsoleType);
     retro::info(
         "Loaded {} firmware from \"{}\" (Identifier: {})",
         type,
@@ -1216,8 +1426,8 @@ static void MelonDsDs::CustomizeNAND(const CoreConfig& config, NANDMount& mount,
         throw emulator_exception("Failed to read serial data from NAND image");
     }
 
-    if (header && header->IsDSiWare()) {
-        // If we're loading a DSiWare game...
+    if (header && RequiresNandInstall(*header)) {
+        // If we're installing a DSiWare game onto this NAND...
 
         uint32_t consoleRegionMask = (1 << (int)dataS.Region);
         if (!(consoleRegionMask & header->DSiRegionMask)) {
@@ -1310,8 +1520,10 @@ static void MelonDsDs::CustomizeNAND(const CoreConfig& config, NANDMount& mount,
         settings.AlarmMinute = alarm->minutes().count();
     }
 
-    if (header && header->IsDSiWare()) {
-        // If we're loading a DSiWare game...
+    if (header && RequiresNandInstall(*header)) {
+        // If we're installing a DSiWare game onto this NAND...
+        // Homebrew is run from the cart slot instead,
+        // so it never becomes the most recently played title.
 
         memcpy(&settings.SystemMenuMostRecentTitleID[0], &header->DSiTitleIDLow, sizeof(header->DSiTitleIDLow));
         memcpy(&settings.SystemMenuMostRecentTitleID[4], &header->DSiTitleIDHigh, sizeof(header->DSiTitleIDHigh));

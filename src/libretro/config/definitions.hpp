@@ -78,6 +78,8 @@ namespace MelonDsDs::config::definitions {
         HybridSmallScreen,
         HybridScreenFiltering,
         ScreenGap,
+        SecondaryScreenScale,
+        SecondaryScreenFiltering,
 
         DnsOverride,
         Language,
@@ -91,6 +93,8 @@ namespace MelonDsDs::config::definitions {
 
         ConsoleMode,
         Slot2Device,
+        RumbleIntensity,
+        RumbleType,
         SolarSensorMode,
         SysfileMode,
         FirmwarePath,
@@ -116,11 +120,15 @@ namespace MelonDsDs::config::definitions {
         AbsoluteDay,
         AbsoluteHour,
         AbsoluteMinute,
+        AbsoluteSecond,
 
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
         RenderMode,
         OpenGlScaleFactor,
         OpenGlBetterPolygons,
+#   ifdef HAVE_COMPUTE_RENDERER
+        ComputeHiresCoordinates,
+#   endif
 #endif
 #if defined(HAVE_THREADS) && defined(HAVE_THREADED_RENDERER)
         ThreadedSoftwareRenderer,

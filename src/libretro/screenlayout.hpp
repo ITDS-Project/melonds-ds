@@ -36,10 +36,6 @@
 #include "buffer.hpp"
 #include "retro/scaler.hpp"
 
-namespace melonDS {
-    class Renderer3D;
-}
-
 namespace MelonDsDs {
     class RenderState;
     class RenderStateWrapper;
@@ -97,6 +93,35 @@ namespace MelonDsDs {
         }
     }
 
+    /// The width of the widest image that any screen layout needs
+    /// at the given resolution scale, in pixels.
+    constexpr unsigned MaxBufferWidth(unsigned scale) noexcept {
+        using namespace config::screen;
+        return scale * std::max(
+            // Left/Right or Right/Left layout
+            NDS_SCREEN_WIDTH * 2u,
+
+            // Hybrid or large-screen layout;
+            // the small screens sit flush against the large one
+            NDS_SCREEN_WIDTH * (MAX_HYBRID_RATIO + 1)
+        );
+        // (Rotated layouts use the same image as Top/Bottom,
+        // and the frontend rotates it for us.)
+    }
+
+    /// The height of the tallest image that any screen layout needs
+    /// at the given resolution scale, in pixels.
+    constexpr unsigned MaxBufferHeight(unsigned scale) noexcept {
+        using namespace config::screen;
+        return scale * std::max(
+            // Top/Bottom or Bottom/Top layout (or one of its rotations)
+            NDS_SCREEN_HEIGHT * 2 + MAX_SCREEN_GAP,
+
+            // Hybrid or large-screen layout
+            NDS_SCREEN_HEIGHT * MAX_HYBRID_RATIO
+        );
+    }
+
 
     class ScreenLayoutData {
     public:
@@ -117,6 +142,13 @@ namespace MelonDsDs {
 
         /// The size of the image necessary to hold this layout, in pixels
         glm::uvec2 BufferSize() const noexcept { return bufferSize; }
+
+        /// The size of the largest image that any layout could need at this resolution scale, in pixels.
+        /// Unlike \c BufferSize, it doesn't depend on the current layout,
+        /// so the frontend can keep the same video output across layout changes.
+        glm::uvec2 MaxBufferSize() const noexcept {
+            return {MaxBufferWidth(resolutionScale), MaxBufferHeight(resolutionScale)};
+        }
 
         float BufferAspectRatio() const noexcept {
             switch (Layout()) {
@@ -185,6 +217,13 @@ namespace MelonDsDs {
             screenGap = _screen_gap;
         }
 
+        unsigned SecondaryScreenScale() const noexcept { return secondaryScreenScale; }
+        float SecondaryScreenScaleFactor() const noexcept { return secondaryScreenScaleFactor; }
+        void SecondaryScreenScale(unsigned _scale) noexcept {
+            if (_scale != secondaryScreenScale) _dirty = true;
+            secondaryScreenScale = _scale;
+        }
+
         unsigned Scale() const noexcept { return resolutionScale; }
         void SetScale(unsigned _scale) noexcept {
             if (_scale != resolutionScale) _dirty = true;
@@ -221,10 +260,11 @@ namespace MelonDsDs {
             return transformedScreenPoints;
         }
 
-        [[nodiscard]] retro_game_geometry Geometry(RenderMode renderer) const noexcept;
+        [[nodiscard]] retro_game_geometry Geometry() const noexcept;
 
         [[nodiscard]] retro::ScreenOrientation EffectiveOrientation() const noexcept { return orientation; }
         [[nodiscard]] const glm::mat3& GetBottomScreenMatrix() const noexcept { return bottomScreenMatrix; }
+        [[nodiscard]] const glm::mat3& GetHybridScreenMatrix() const noexcept { return hybridScreenMatrix; }
         [[nodiscard]] glm::uvec2 GetTopScreenTranslation() const noexcept { return topScreenTranslation; }
         [[nodiscard]] glm::uvec2 GetBottomScreenTranslation() const noexcept { return bottomScreenTranslation; }
         [[nodiscard]] glm::uvec2 GetHybridScreenTranslation() const noexcept { return hybridScreenTranslation; }
@@ -247,6 +287,8 @@ namespace MelonDsDs {
         glm::mat3 pointerMatrix;
 
         unsigned screenGap;
+        unsigned secondaryScreenScale;
+        float secondaryScreenScaleFactor;
 
         HybridSideScreenDisplay hybridSmallScreenLayout;
         unsigned hybridRatio;
@@ -273,6 +315,16 @@ namespace MelonDsDs {
                 return true;
             default:
                 return false;
+        }
+    }
+
+    constexpr bool LayoutSupportsSecondaryScreenScale(ScreenLayout layout) noexcept {
+        switch (layout) {
+        case ScreenLayout::TopBottom:
+        case ScreenLayout::BottomTop:
+            return true;
+        default:
+            return false;
         }
     }
 
@@ -315,58 +367,6 @@ namespace MelonDsDs {
             default:
                 return 0.0f;
         }
-    }
-
-    constexpr unsigned MaxSoftwareRenderedWidth() noexcept {
-        using namespace config::screen;
-        return std::max({
-            // Left/Right or Right/Left layout
-            NDS_SCREEN_WIDTH * 2u,
-
-            // Hybrid layout
-            (NDS_SCREEN_WIDTH * MAX_HYBRID_RATIO) + NDS_SCREEN_WIDTH + (MAX_HYBRID_RATIO * 2),
-
-            // Sideways layout
-            NDS_SCREEN_HEIGHT * 2 + MAX_SCREEN_GAP,
-        });
-    }
-
-    constexpr unsigned MaxSoftwareRenderedHeight() noexcept {
-        using namespace config::screen;
-        return std::max({
-            // Top/Bottom or Bottom/Top layout
-            NDS_SCREEN_HEIGHT * 2 + MAX_SCREEN_GAP,
-
-            // Hybrid layout
-            NDS_SCREEN_HEIGHT * MAX_HYBRID_RATIO,
-        });
-    }
-
-    constexpr unsigned MaxOpenGlRenderedWidth() noexcept {
-        using namespace config::screen;
-        unsigned scale = config::video::MAX_OPENGL_SCALE;
-        // TODO: What if this is too big?
-
-        return std::max({
-            // Left/Right or Right/Left layout
-            NDS_SCREEN_WIDTH * scale * 2,
-
-            // Hybrid layout
-            (NDS_SCREEN_WIDTH * scale * MAX_HYBRID_RATIO) + (NDS_SCREEN_WIDTH * scale) + MAX_HYBRID_RATIO * 2,
-
-            // Sideways layout
-            scale * (NDS_SCREEN_HEIGHT * 2 + MAX_SCREEN_GAP),
-        });
-    }
-
-    constexpr unsigned MaxOpenGlRenderedHeight() noexcept {
-        using namespace config::screen;
-        unsigned scale = config::video::MAX_OPENGL_SCALE;
-
-        return std::max(
-            scale * (NDS_SCREEN_HEIGHT * 2 + MAX_SCREEN_GAP),
-            scale * NDS_SCREEN_HEIGHT * MAX_HYBRID_RATIO
-        );
     }
 }
 #endif //MELONDS_DS_SCREENLAYOUT_HPP

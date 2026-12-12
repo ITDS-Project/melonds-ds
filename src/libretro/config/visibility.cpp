@@ -47,15 +47,29 @@ bool MelonDsDs::CoreOptionVisibility::Update() noexcept {
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
     // Show/hide OpenGL core options
     bool oldShowOpenGlOptions = ShowOpenGlOptions;
+    bool oldShowLegacyOpenGlOptions = ShowLegacyOpenGlOptions;
     bool oldShowSoftwareRenderOptions = ShowSoftwareRenderOptions;
     optional<RenderMode> renderer = ParseRenderMode(get_variable(video::RENDER_MODE));
-    ShowOpenGlOptions = !renderer || *renderer == RenderMode::OpenGl;
+    // An unreadable setting shows everything rather than hiding something the player needs
+    ShowOpenGlOptions = !renderer || UsesOpenGl(*renderer);
+    ShowLegacyOpenGlOptions = !renderer || *renderer == RenderMode::OpenGl;
     ShowSoftwareRenderOptions = !ShowOpenGlOptions;
     if (!VisibilityInitialized || ShowOpenGlOptions != oldShowOpenGlOptions) {
         set_option_visible(video::OPENGL_RESOLUTION, ShowOpenGlOptions);
-        set_option_visible(video::OPENGL_BETTER_POLYGONS, ShowOpenGlOptions);
         updated = true;
     }
+    if (!VisibilityInitialized || ShowLegacyOpenGlOptions != oldShowLegacyOpenGlOptions) {
+        set_option_visible(video::OPENGL_BETTER_POLYGONS, ShowLegacyOpenGlOptions);
+        updated = true;
+    }
+#ifdef HAVE_COMPUTE_RENDERER
+    bool oldShowComputeOptions = ShowComputeOptions;
+    ShowComputeOptions = !renderer || *renderer == RenderMode::Compute;
+    if (!VisibilityInitialized || ShowComputeOptions != oldShowComputeOptions) {
+        set_option_visible(video::COMPUTE_HIRES_COORDINATES, ShowComputeOptions);
+        updated = true;
+    }
+#endif
 #ifdef HAVE_THREADED_RENDERER
     if (!VisibilityInitialized || ShowSoftwareRenderOptions != oldShowSoftwareRenderOptions) {
         set_option_visible(video::THREADED_RENDERER, ShowSoftwareRenderOptions);
@@ -68,8 +82,9 @@ bool MelonDsDs::CoreOptionVisibility::Update() noexcept {
 #endif
 
     bool oldShowDsiOptions = ShowDsiOptions;
-    optional<ConsoleType> consoleType = ParseConsoleType(get_variable(system::CONSOLE_MODE));
-    ShowDsiOptions = !consoleType || *consoleType == ConsoleType::DSi;
+    // Auto can end up on either console, so it shows both sets of options.
+    ConsoleMode consoleMode = ParseConsoleMode(get_variable(system::CONSOLE_MODE)).value_or(ConsoleMode::Auto);
+    ShowDsiOptions = consoleMode != ConsoleMode::DS;
     if (!VisibilityInitialized || ShowDsiOptions != oldShowDsiOptions) {
         set_option_visible(config::system::FIRMWARE_DSI_PATH, ShowDsiOptions);
         set_option_visible(config::storage::DSI_NAND_PATH, ShowDsiOptions);
@@ -87,12 +102,21 @@ bool MelonDsDs::CoreOptionVisibility::Update() noexcept {
     }
 
     bool oldShowDsOptions = ShowDsOptions;
-    ShowDsOptions = !consoleType || *consoleType == ConsoleType::DS;
+    ShowDsOptions = consoleMode != ConsoleMode::DSi;
     if (!VisibilityInitialized || ShowDsOptions != oldShowDsOptions) {
         set_option_visible(config::system::SYSFILE_MODE, ShowDsOptions);
         set_option_visible(config::system::FIRMWARE_PATH, ShowDsOptions);
         set_option_visible(config::system::DS_POWER_OK, ShowDsOptions);
         set_option_visible(system::SLOT2_DEVICE, ShowDsOptions);
+        updated = true;
+    }
+
+    bool oldShowRumbleOptions = ShowRumbleOptions;
+    optional<Slot2Device> slot2Device = ParseSlot2Device(get_variable(system::SLOT2_DEVICE));
+    ShowRumbleOptions = ShowDsOptions && (!slot2Device || *slot2Device == Slot2Device::RumblePak);
+    if (!VisibilityInitialized || ShowRumbleOptions != oldShowRumbleOptions) {
+        set_option_visible(system::RUMBLE_INTENSITY, ShowRumbleOptions);
+        set_option_visible(system::RUMBLE_TYPE, ShowRumbleOptions);
         updated = true;
     }
 
@@ -126,15 +150,19 @@ bool MelonDsDs::CoreOptionVisibility::Update() noexcept {
     // Show/hide Hybrid screen options
     bool oldShowHybridOptions = ShowHybridOptions;
     bool oldShowVerticalLayoutOptions = ShowVerticalLayoutOptions;
+    bool oldShowSecondaryScaleOptions = ShowSecondaryScaleOptions;
     bool anyHybridLayouts = false;
     bool anyVerticalLayouts = false;
+    bool anySecondaryScaleLayouts = false;
     for (unsigned i = 0; i < NumberOfShownScreenLayouts; i++) {
         optional<MelonDsDs::ScreenLayout> parsedLayout = ParseScreenLayout(get_variable(screen::SCREEN_LAYOUTS[i]));
         anyHybridLayouts |= !parsedLayout || IsHybridLayout(*parsedLayout) || IsLargeScreenLayout(*parsedLayout);
         anyVerticalLayouts |= !parsedLayout || LayoutSupportsScreenGap(*parsedLayout);
+        anySecondaryScaleLayouts |= !parsedLayout || LayoutSupportsSecondaryScreenScale(*parsedLayout);
     }
     ShowHybridOptions = anyHybridLayouts;
     ShowVerticalLayoutOptions = anyVerticalLayouts;
+    ShowSecondaryScaleOptions = anySecondaryScaleLayouts;
 
     if (!VisibilityInitialized || ShowHybridOptions != oldShowHybridOptions) {
         set_option_visible(screen::HYBRID_SMALL_SCREEN, ShowHybridOptions);
@@ -145,6 +173,12 @@ bool MelonDsDs::CoreOptionVisibility::Update() noexcept {
 
     if (!VisibilityInitialized || ShowVerticalLayoutOptions != oldShowVerticalLayoutOptions) {
         set_option_visible(screen::SCREEN_GAP, ShowVerticalLayoutOptions);
+        updated = true;
+    }
+
+    if (!VisibilityInitialized || ShowSecondaryScaleOptions != oldShowSecondaryScaleOptions) {
+        set_option_visible(screen::SECONDARY_SCREEN_SCALE, ShowSecondaryScaleOptions);
+        set_option_visible(screen::SECONDARY_SCREEN_FILTERING, ShowSecondaryScaleOptions);
         updated = true;
     }
 
@@ -203,6 +237,7 @@ bool MelonDsDs::CoreOptionVisibility::Update() noexcept {
         set_option_visible(time::ABSOLUTE_DAY, ShowAbsoluteStartTime);
         set_option_visible(time::ABSOLUTE_HOUR, ShowAbsoluteStartTime);
         set_option_visible(time::ABSOLUTE_MINUTE, ShowAbsoluteStartTime);
+        set_option_visible(time::ABSOLUTE_SECOND, ShowAbsoluteStartTime);
         updated = true;
     }
 

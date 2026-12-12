@@ -9,16 +9,116 @@ New features will increment the minor version.
 Breaking changes (**except for savestates**) will increment the major version;
 a design goal is to avoid a 2.x release for as long as possible.
 
-## [Unreleased]
+## [1.4.0] - 2026-09-27
+
+### Added
+
+- Added an "Auto" setting to the Console Mode core option.
+  It forces DSi mode for games that need a DSi and DS mode for everything else.
+- Added a "Rumble Intensity" core option
+  for scaling how hard the Rumble Pak drives your controller's motors.
+- Added a "Rumble Motors" core option
+  for choosing whether the Rumble Pak drives your controller's strong motor,
+  its weak motor, or both.
+- Integrate the compute shader renderer.
+  You can select it from the core options on Windows and Linux builds.
+  Android is not yet supported, and Apple devices likely never will be.
+  [#209](https://github.com/JesseTG/melonds-ds/issues/209)
+- Added the homebrew DS Motion Pak and the retail DS Motion Pack
+  to the "Slot-2 Device" core option.
+- Added a "Starting Second" core option
+  for setting the initial second of the emulated console's clock
+  when Starting Time Mode is Absolute.
+  [#302](https://github.com/JesseTG/melonds-ds/issues/302)
+
+### Changed
+
+- Changed the default Console Mode to Auto.
+- Only show the "Improved Polygon Splitting" core option
+  when the legacy OpenGL renderer is selected.
+- The core now falls back to software rendering
+  when the OpenGL context the frontend provides can't be used,
+  instead of shutting down.
+- DSi-exclusive cartridges now run in DSi mode when Console Mode is set to Auto.
+  DSi-_enhanced_ games are unaffected.
+- When Starting Time Mode is Absolute,
+  the emulated clock's starting second is now set by the "Starting Second" core option
+  instead of always being taken from your device's clock.
+- Added a memory map, so that frontends can reach main RAM, ITCM, and DTCM
+  by address instead of only as one flat buffer.
+  RetroArch's `READ_CORE_MEMORY` and `WRITE_CORE_MEMORY` commands should now work.
+  [#273](https://github.com/JesseTG/melonds-ds/issues/273)
+- Exposed the ARM9's DTCM at address `0x0E000000`,
+  where RetroAchievements looks for it.
+  [#301](https://github.com/JesseTG/melonds-ds/issues/301)
+- The OpenGL renderers now use far less video memory,
+  since the frontend's framebuffer is sized for the current internal resolution
+  instead of the largest one.
+  In exchange, changing the internal resolution now reloads the frontend's video driver.
+
+### Fixed
+
+- Fixed the error screen not honoring the screen layout settings
+  (secondary screen scale, hybrid layouts, the layout hotkey, and changes made while it's shown).
+  See [#316](https://github.com/JesseTG/melonds-ds/issues/316).
+- Fixed the temporarily-installed DSiWare title not being removed from the NAND
+  when resetting into DS mode.
+- Fixed homebrew that's flagged as DSiWare not being loaded.
+  [#319](https://github.com/JesseTG/melonds-ds/issues/319).
+- Fixed the DSi NAND's "most recently played title"
+  being set to a homebrew ROM that was never installed onto it.
+- Fixed the Rumble Pak being integrated incorrectly;
+  it now rumbles based on how often the game writes the
+  Rumble Pak's "trigger" register per frame.
+  See [#292](https://github.com/JesseTG/melonds-ds/pull/292).
+- Fixed the Rumble Pak updating the frontend's motors
+  many times per frame instead of once,
+  including a stream of redundant updates while nothing was rumbling.
+- Fixed the frontend's rumble motors staying on
+  after unloading a game or removing the Rumble Pak.
+
+## [1.3.1] - 2026-08-22
+
+### Fixed
+
+- Fixed a linker error for Android and x64 Windows on the Libretro build.
+
+## [1.3.0] - 2026-08-21
+
+**With thanks to @KojoZero for various touch-screen improvements in [#279](https://github.com/JesseTG/melonds-ds/pull/279)!**
+
+### Added
+
+- Added core options for joystick pointer speed, response curve and speedup pointer multiplier.
+- Added "Speedup Pointer" button which adds a multiplier to the pointer speed when held (set to L2).
+- Certain games require stylus "flicks" that couldn't easily be achieved with a higher base sensitivity.
+- Added support for auto-selecting a compatible DSi NAND for a given game's region.
+  **Thanks for [#303](https://github.com/JesseTG/melonds-ds/pull/303), @bulzipke!**
+- Added core options for scaling and filtering one of the screens separately from the other.
+  **Thanks for [#304](https://github.com/JesseTG/melonds-ds/pull/304), @bulzipke!**
+
 
 ### Changed
 
 - Updated melonDS to commit [7117178](https://github.com/melonDS-emu/melonDS/tree/7117178).
+- Changed Close Lid button to a button combo (L2+Y in Retropad Layout).
+- "Touch Touchscreen" button was changed to R2 to enhance playability.
+- Refactor the test suite to be less verbose and repetitive,
+  using Pytest and its fixture APIs.
+- Remove the need to link against OpenGL when building the core.
 
 ### Fixed
 
 - Fixed a configure error when building with CMake 4 or later.
   [#265](https://github.com/JesseTG/melonds-ds/pull/265)
+- Fixed OpenGL support on macOS.
+  [#293](https://github.com/JesseTG/melonds-ds/pull/293)
+  [#12](https://github.com/JesseTG/melonds-ds/issues/12)
+  **Thanks, @warmenhoven!**
+- Fixed the position of the touch screen cursor to be more accurate on both renderers.
+  **Thanks for [#305](https://github.com/JesseTG/melonds-ds/pull/305), @DaVinciLord!**
+- Fixed a bug where the core would crash after exiting an error screen
+  when it failed to load a DSiWare ROM.
 
 ## [1.2.0] - 2025-02-19
 

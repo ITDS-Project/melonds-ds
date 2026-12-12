@@ -28,6 +28,8 @@
 #include <SPI_Firmware.h>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 #include <SPU.h>
 
 #include "parse.hpp"
@@ -40,7 +42,6 @@ namespace melonDS {
     struct NDSArgs;
     struct DSiArgs;
     struct NDSHeader;
-    struct RenderSettings;
     class Firmware;
     class NDS;
 }
@@ -60,7 +61,7 @@ namespace MelonDsDs {
 
     void ParseConfig(CoreConfig& config) noexcept;
 
-    bool RegisterCoreOptions() noexcept;
+    bool RegisterCoreOptions(CoreConfig& config) noexcept;
 
     using std::string;
     using std::string_view;
@@ -264,6 +265,12 @@ namespace MelonDsDs {
         [[nodiscard]] unsigned ScreenGap() const noexcept { return _screenGap; }
         void SetScreenGap(unsigned screenGap) noexcept { _screenGap = screenGap; }
 
+        [[nodiscard]] unsigned SecondaryScreenScale() const noexcept { return _secondaryScreenScale; }
+        void SetSecondaryScreenScale(unsigned scale) noexcept { _secondaryScreenScale = scale; }
+
+        [[nodiscard]] MelonDsDs::ScreenFilter SecondaryScreenFilter() const noexcept { return _secondaryScreenFilter; }
+        void SetSecondaryScreenFilter(MelonDsDs::ScreenFilter filter) noexcept { _secondaryScreenFilter = filter; }
+
         [[nodiscard]] unsigned HybridRatio() const noexcept { return _hybridRatio; }
         void SetHybridRatio(unsigned hybridRatio) noexcept { _hybridRatio = hybridRatio; }
 
@@ -297,8 +304,10 @@ namespace MelonDsDs {
         [[nodiscard]] bool JoystickSpeedupEnabled() const noexcept { return _joystickSpeedupEnabled; }
         void SetJoystickSpeedupEnabled(bool joystickSpeedupEnabled) noexcept { _joystickSpeedupEnabled = joystickSpeedupEnabled; }           
 
-        [[nodiscard]] MelonDsDs::ConsoleType ConsoleType() const noexcept { return _consoleType; }
-        void SetConsoleType(MelonDsDs::ConsoleType consoleType) noexcept { _consoleType = consoleType; }
+        /// The console the player asked for.
+        /// What they actually got is \c melonDS::NDS::ConsoleType on the live console.
+        [[nodiscard]] MelonDsDs::ConsoleMode ConsoleMode() const noexcept { return _consoleMode; }
+        void SetConsoleMode(MelonDsDs::ConsoleMode consoleMode) noexcept { _consoleMode = consoleMode; }
 
         [[nodiscard]] MelonDsDs::BootMode BootMode() const noexcept { return _bootMode; }
         void SetBootMode(MelonDsDs::BootMode bootMode) noexcept { _bootMode = bootMode; }
@@ -337,11 +346,30 @@ namespace MelonDsDs {
         void SetDsiNandPath(string_view dsiNandPath) noexcept { _dsiNandPath = dsiNandPath; }
         void SetDsiNandPath(string&& dsiNandPath) noexcept { _dsiNandPath = std::move(dsiNandPath); }
 
+        [[nodiscard]] const std::vector<std::string>& DiscoveredDsiNandPaths() const noexcept { return _discoveredDsiNandPaths; }
+        void SetDiscoveredDsiNandPaths(std::vector<std::string> paths) noexcept { _discoveredDsiNandPaths = std::move(paths); }
+
+        [[nodiscard]] std::optional<uint32_t> GetCachedNandRegion(const std::string& path) const noexcept {
+            auto it = _dsiNandRegionCache.find(path);
+            if (it != _dsiNandRegionCache.end()) return it->second;
+            return std::nullopt;
+        }
+        void CacheNandRegion(const std::string& path, uint32_t region) const noexcept {
+            _dsiNandRegionCache[path] = region;
+        }
+
         [[nodiscard]] int ScaleFactor() const noexcept { return _scaleFactor; }
         void SetScaleFactor(int scaleFactor) noexcept { _scaleFactor = scaleFactor; }
 
         [[nodiscard]] bool BetterPolygonSplitting() const noexcept { return _betterPolygonSplitting; }
         void SetBetterPolygonSplitting(bool betterPolygonSplitting) noexcept { _betterPolygonSplitting = betterPolygonSplitting; }
+
+#ifdef HAVE_COMPUTE_RENDERER
+        [[nodiscard]] bool HiresCoordinates() const noexcept { return _hiresCoordinates; }
+        void SetHiresCoordinates(bool hiresCoordinates) noexcept { _hiresCoordinates = hiresCoordinates; }
+#else
+        bool HiresCoordinates() const noexcept { return false; }
+#endif
 
         [[nodiscard]] RenderMode ConfiguredRenderer() const noexcept { return _configuredRenderer; }
         void SetConfiguredRenderer(RenderMode configuredRenderer) noexcept { _configuredRenderer = configuredRenderer; }
@@ -395,12 +423,23 @@ namespace MelonDsDs {
         [[nodiscard]] hh_mm_ss<minutes> AbsoluteStartMinute() const noexcept { return _absoluteStartMinute; }
         void SetAbsoluteStartMinute(hh_mm_ss<minutes> minute) noexcept { _absoluteStartMinute = minute; }
 
+        [[nodiscard]] hh_mm_ss<seconds> AbsoluteStartSecond() const noexcept { return _absoluteStartSecond; }
+        void SetAbsoluteStartSecond(hh_mm_ss<seconds> second) noexcept { _absoluteStartSecond = second; }
+
         [[nodiscard]] year_month_day AbsoluteStartDate() const noexcept { return _absoluteStartYear / _absoluteStartMonth / _absoluteStartDay; }
-        [[nodiscard]] hh_mm_ss<minutes> AbsoluteStartTime() const noexcept { return hh_mm_ss(_absoluteStartHour.hours() + _absoluteStartMinute.minutes()); }
+        [[nodiscard]] hh_mm_ss<seconds> AbsoluteStartTime() const noexcept {
+            return hh_mm_ss(_absoluteStartHour.hours() + _absoluteStartMinute.minutes() + _absoluteStartSecond.seconds());
+        }
         [[nodiscard]] local_seconds AbsoluteStartDateTime() const noexcept { return local_days(AbsoluteStartDate()) + AbsoluteStartTime().to_duration(); }
 
         [[nodiscard]] Slot2Device GetSlot2Device() const noexcept { return _slot2; }
         void SetSlot2Device(MelonDsDs::Slot2Device device) noexcept { _slot2 = device; }
+
+        [[nodiscard]] uint16_t RumbleIntensity() const noexcept { return _rumbleIntensity; }
+        void SetRumbleIntensity(uint16_t intensity) noexcept { _rumbleIntensity = intensity; }
+
+        [[nodiscard]] MelonDsDs::RumbleMotorType RumbleMotorType() const noexcept { return _rumbleMotors; }
+        void SetRumbleMotorType(MelonDsDs::RumbleMotorType motors) noexcept { _rumbleMotors = motors; }
 
         [[nodiscard]] bool UseRealLightSensor() const noexcept { return _useRealLightSensor; }
         void SetUseRealLightSensor(bool enabled) noexcept { _useRealLightSensor = enabled; }
@@ -422,6 +461,8 @@ namespace MelonDsDs {
         optional<melonDS::MacAddress> _macAddress;
         optional<melonDS::IpAddress> _dnsServer;
         MelonDsDs::Slot2Device _slot2 = *ParseSlot2Device(config::definitions::Slot2Device.default_value);
+        uint16_t _rumbleIntensity = UINT16_MAX;
+        MelonDsDs::RumbleMotorType _rumbleMotors = *ParseRumbleMotorType(config::definitions::RumbleType.default_value);
         bool _useRealLightSensor = *ParseBoolean(config::definitions::SolarSensorMode.default_value);
 #ifdef JIT_ENABLED
         bool _jitEnable;
@@ -469,6 +510,8 @@ namespace MelonDsDs {
         unsigned _numberOfScreenLayouts = 1;
         std::array<ScreenLayout, config::screen::MAX_SCREEN_LAYOUTS> _screenLayouts;
         unsigned _screenGap = 0;
+        unsigned _secondaryScreenScale = 100;
+        MelonDsDs::ScreenFilter _secondaryScreenFilter = MelonDsDs::ScreenFilter::Nearest;
         unsigned _hybridRatio = 2;
         HybridSideScreenDisplay _smallScreenLayout;
         unsigned _cursorSize = 2.0f;
@@ -480,7 +523,7 @@ namespace MelonDsDs {
         int _joystickCursorSpeedup = 200;
         bool _joystickSpeedupEnabled = false;
         MelonDsDs::TouchMode _touchMode;
-        MelonDsDs::ConsoleType _consoleType;
+        MelonDsDs::ConsoleMode _consoleMode = *ParseConsoleMode(config::definitions::ConsoleMode.default_value);
         MelonDsDs::BootMode _bootMode;
         MelonDsDs::SysfileMode _sysfileMode;
         unsigned _dsPowerOkayThreshold = 20;
@@ -488,8 +531,11 @@ namespace MelonDsDs {
         string _firmwarePath;
         string _dsiFirmwarePath;
         string _dsiNandPath;
+        std::vector<std::string> _discoveredDsiNandPaths;
+        mutable std::unordered_map<std::string, uint32_t> _dsiNandRegionCache;
         int _scaleFactor = 1;
         bool _betterPolygonSplitting = false;
+        bool _hiresCoordinates = true;
         RenderMode _configuredRenderer;
         bool _threadedSoftRenderer = false;
         MelonDsDs::ScreenFilter _screenFilter;
@@ -503,6 +549,7 @@ namespace MelonDsDs {
         day _absoluteStartDay;
         hh_mm_ss<hours> _absoluteStartHour;
         hh_mm_ss<minutes> _absoluteStartMinute;
+        hh_mm_ss<seconds> _absoluteStartSecond;
     };
 }
 

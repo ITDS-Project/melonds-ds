@@ -127,16 +127,26 @@ void InputState::Update(const CoreConfig& config, const ScreenLayoutData& layout
     if (auto* solar = get_if<SolarSensorState>(&_slot2)) {
         solar->Update(_joypad);
     }
+    else if (auto* motion = get_if<MotionState>(&_slot2)) {
+        motion->Update();
+    }
     _pointer.Update(pollResult);
 
     _cursor.Update(config, layout, _pointer, _joypad);
+}
+
+void InputState::Apply(ScreenLayoutData& layout) const noexcept {
+    ZoneScopedN(TracyFunction);
+
+    // Adjust the screen layout based on the frontend's input
+    _joypad.Apply(layout);
 }
 
 void InputState::Apply(melonDS::NDS& nds, ScreenLayoutData& layout, MicrophoneState& mic, CoreConfig& config) const noexcept {
     ZoneScopedN(TracyFunction);
 
     // Adjust the screen layout based on the frontend's input
-    _joypad.Apply(layout);
+    Apply(layout);
 
     // Forward the frontend's button input to the emulated DS
     _joypad.Apply(nds);
@@ -161,12 +171,23 @@ void InputState::SetConfig(const CoreConfig& config) noexcept {
         solar->SetConfig(config);
     }
 
-    // RumbleState doesn't have any internal config right now
-    // (but if it does, do the same as with SolarSensorState)
+    if (auto* rumble = std::get_if<RumbleState>(&_slot2)) {
+        rumble->SetConfig(config);
+    }
+
+    if (auto* motion = std::get_if<MotionState>(&_slot2)) {
+        motion->SetConfig(config);
+    }
 }
 
-void InputState::SetSlot2Input(const melonDS::GBACart::CartCommon& gbacart) noexcept {
-    switch (gbacart.Type()) {
+void InputState::SetSlot2Input(const melonDS::GBACart::CartCommon* gbacart) noexcept {
+    if (!gbacart) {
+        // Nothing in Slot-2 at all.
+        _slot2 = std::monostate();
+        return;
+    }
+
+    switch (gbacart->Type()) {
         case melonDS::GBACart::CartType::GameSolarSensor:
             _slot2 = SolarSensorState(0);
             retro::debug("Enabled SolarSensorState");
@@ -175,6 +196,14 @@ void InputState::SetSlot2Input(const melonDS::GBACart::CartCommon& gbacart) noex
             _slot2 = RumbleState();
             retro::debug("Enabled RumbleState");
             break;
+        case melonDS::GBACart::CartType::MotionPakHomebrew:
+            _slot2 = MotionState(0, true);
+            retro::debug("Enabled MotionState with a gyroscope");
+            break;
+        case melonDS::GBACart::CartType::MotionPakRetail:
+            _slot2 = MotionState(0, false);
+            retro::debug("Enabled MotionState without a gyroscope");
+            break;
         default:
             // No GBA cart, or it's a plain game, or it's a peripheral unrelated to input
             _slot2 = std::monostate(); // "no relevant device"
@@ -182,9 +211,9 @@ void InputState::SetSlot2Input(const melonDS::GBACart::CartCommon& gbacart) noex
     }
 }
 
-void InputState::RumbleStart(std::chrono::milliseconds len) noexcept {
+void InputState::RumbleStart() noexcept {
     if (auto* rumble = get_if<RumbleState>(&_slot2)) {
-        rumble->RumbleStart(len);
+        rumble->RumbleStart();
     }
 }
 
@@ -194,11 +223,50 @@ void InputState::RumbleStop() noexcept {
     }
 }
 
+void InputState::UpdateRumble() noexcept {
+    if (auto* rumble = get_if<RumbleState>(&_slot2)) {
+        rumble->Update();
+    }
+}
+
+void InputState::StopRumble() noexcept {
+    if (auto* rumble = get_if<RumbleState>(&_slot2)) {
+        rumble->Stop();
+    }
+}
+
+int32_t InputState::RumbleLevel() const noexcept {
+    if (const auto* rumble = get_if<RumbleState>(&_slot2)) {
+        return rumble->Level();
+    }
+
+    return -1;
+}
+
+int32_t InputState::RumbleEdges() const noexcept {
+    if (const auto* rumble = get_if<RumbleState>(&_slot2)) {
+        return static_cast<int32_t>(rumble->Edges());
+    }
+
+    return -1;
+}
+
+float InputState::MotionQuery(melonDS::Platform::MotionQueryType type) const noexcept {
+    if (const auto* motion = get_if<MotionState>(&_slot2)) {
+        return motion->Query(type);
+    }
+
+    return MotionState::Resting(type);
+}
+
 void melonDS::Platform::Addon_RumbleStart(melonDS::u32 len, void* userdata)
 {
     ZoneScopedN(TracyFunction);
+    // len is always 16 and carries no information about how hard to rumble;
+    // what matters is that the Rumble Pak's register was just flipped.
+    (void)len;
     MelonDsDs::CoreState& core = *reinterpret_cast<MelonDsDs::CoreState*>(userdata);
-    core.GetInputState().RumbleStart(std::chrono::milliseconds(len));
+    core.GetInputState().RumbleStart();
 }
 
 void melonDS::Platform::Addon_RumbleStop(void* userdata)
@@ -206,4 +274,13 @@ void melonDS::Platform::Addon_RumbleStop(void* userdata)
     ZoneScopedN(TracyFunction);
     MelonDsDs::CoreState& core = *reinterpret_cast<MelonDsDs::CoreState*>(userdata);
     core.GetInputState().RumbleStop();
+}
+
+float melonDS::Platform::Addon_MotionQuery(melonDS::Platform::MotionQueryType type, void* userdata)
+{
+    ZoneScopedN(TracyFunction);
+    // The readings were taken at the start of the frame;
+    // melonDS asks for them each time the game reads the Motion Pak.
+    MelonDsDs::CoreState& core = *reinterpret_cast<MelonDsDs::CoreState*>(userdata);
+    return core.GetInputState().MotionQuery(type);
 }

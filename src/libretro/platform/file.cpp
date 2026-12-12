@@ -184,8 +184,7 @@ bool Platform::CloseFile(FileHandle* file)
         return false;
     }
 
-    char path[PATH_MAX];
-    strlcpy(path, filestream_get_path(file->file), sizeof(path));
+    std::string_view path = filestream_get_path(file->file);
     retro::debug("Closing \"{}\"", path);
     bool ok = (filestream_close(file->file) == 0);
 
@@ -292,4 +291,19 @@ u64 Platform::FileLength(FileHandle* file)
         retro::error("Failed to get size of file \"{}\"", filestream_get_path(file->file));
     }
     return size;
+}
+
+u64 Platform::FilePosition(FileHandle* file)
+{
+    ZoneScopedN(TracyFunction);
+    if (!file)
+        return 0;
+
+    int64_t position = filestream_tell(file->file);
+    if (position < 0) {
+        retro::error("Failed to get position within file \"{}\"", filestream_get_path(file->file));
+        return 0;
+    }
+
+    return position;
 }
