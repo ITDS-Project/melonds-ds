@@ -266,7 +266,12 @@ endif ()
 set_target_properties(melondsds_libretro PROPERTIES PREFIX "")
 
 # Some platforms or compilers don't use the expected suffixes for shared libraries
-if (APPLE)
+if (NINTENDO_SWITCH2)
+    # Switch 2 (libounce): an ELF shared object, made into an NRO by elf2nro
+    set_target_properties(melondsds_libretro PROPERTIES SUFFIX "${LIBRETRO_SUFFIX}.elf" NO_SONAME TRUE)
+    # libounce loads a core only if its DT_SONAME is the NRO's file name
+    target_link_options(melondsds_libretro PRIVATE "-Wl,-soname,melondsds_libretro${LIBRETRO_SUFFIX}.nro")
+elseif (APPLE)
     set_target_properties(melondsds_libretro PROPERTIES SUFFIX ".dylib")
 elseif(ANDROID)
     set_target_properties(melondsds_libretro PROPERTIES SUFFIX "_android.so")
@@ -278,6 +283,12 @@ endif ()
 
 if (WIN32 AND MINGW)
     target_link_options(melondsds_libretro PUBLIC -static-libgcc -static-libstdc++ -static)
+endif()
+
+if (UNIX AND NOT APPLE)
+    # Export only retro_* so the frontend's libraries can't preempt the core's own symbols
+    target_link_options(melondsds_libretro PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/link.T")
+    set_target_properties(melondsds_libretro PROPERTIES LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/link.T")
 endif()
 
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "(.+)?Clang")
