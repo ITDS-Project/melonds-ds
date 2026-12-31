@@ -143,6 +143,18 @@ class ModeCase:
             marks=pytest.mark.scfg_registers_nds,
         ),
         pytest.param(
+            # The #345 case. :)
+            # DSi mode _can_ be used for homebrew ROMs without
+            # a NAND/BIOS/firmware dump, so we test that here.
+            ModeCase(
+                content="scfg_registers_nds",
+                options={**DSI, **DIRECT},
+                expected=DSI_CONSOLE,
+            ),
+            id="explicit-nofiles-dsi-homebrew",
+            marks=pytest.mark.scfg_registers_nds,
+        ),
+        pytest.param(
             ModeCase(
                 options={**AUTO, **NATIVE_FILES, "melonds_boot_mode": "native"},
                 system_paths={"melonds_firmware_nds_path": "NDS_FIRMWARE"},
